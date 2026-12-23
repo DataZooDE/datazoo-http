@@ -51,6 +51,7 @@ set(DATAZOO_OAUTH2_PURE_SOURCES
     src/http/pool.cpp
     src/http/exchange.cpp
     src/http/due_timer.cpp
+    src/oauth2/grants.cpp
     src/oauth2/json.cpp
     src/oauth2/provider.cpp
     src/oauth2/token_answer.cpp

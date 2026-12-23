@@ -1,0 +1,430 @@
+#include "datazoo/oauth2/grants.hpp"
+#include "http_script.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+using namespace datazoo::oauth2;
+using namespace script;
+using std::chrono::seconds;
+
+namespace {
+//! The scripted site, but it also keeps the bodies and can act while a request is under way.
+struct TokenSite : Transport {
+	FakeClock &clock;
+	std::deque<Attempt> answers;
+	std::vector<std::string> bodies, authorizations;
+	std::vector<Repeat> repeats;
+	std::vector<TimePoint> deadlines;
+	std::function<void()> during;
+	explicit TokenSite(FakeClock &clock) : clock(clock) {
+	}
+	struct Line : Connection {
+		TokenSite &site;
+		explicit Line(TokenSite &site) : site(site) {
+		}
+		Attempt Send(const Request &r, const HeaderList &extra, const Canceller &c) override {
+			site.bodies.push_back(r.body);
+			site.repeats.push_back(r.repeat);
+			site.authorizations.push_back(extra.empty() ? "" : extra[0].second);
+			site.deadlines.push_back(c.deadline);
+			if (site.during) {
+				site.during();
+			}
+			REQUIRE_FALSE(site.answers.empty()); // a request the test does not expect
+			auto a = site.answers.front();
+			site.answers.pop_front();
+			site.clock.now += a.took;
+			return a;
+		}
+	};
+	std::unique_ptr<Connection> Open(const Origin &) override {
+		return std::unique_ptr<Connection>(new Line(*this));
+	}
+	std::string Identity(const Origin &) const override {
+		return "tls";
+	}
+};
+
+Attempt Tokens(const std::string &access, const std::string &refresh = "", int64_t expires_in = 3600) {
+	return Answer(200, {},
+	              "{\"access_token\":\"" + access + "\",\"expires_in\":" + std::to_string(expires_in) +
+	                  (refresh.empty() ? "" : ",\"refresh_token\":\"" + refresh + "\"") + "}");
+}
+Attempt Refused(const std::string &code, const std::string &description = "no", int status = 400) {
+	return Answer(status, {}, "{\"error\":\"" + code + "\",\"error_description\":\"" + description + "\"}");
+}
+
+struct Setup {
+	FakeClock clock;
+	TokenSite site {clock};
+	ConnectionPool pool;
+	SharedGovernor governor;
+	Redactor redactor;
+	TokenStore store {256, clock};
+	Provider provider;
+	Client client;
+	Canceller canceller;
+	std::string stored = "refresh-1"; // what the product's secret holds
+	int stored_asked = 0;
+	std::vector<std::string> kept;
+
+	explicit Setup(std::deque<Attempt> answers) {
+		site.answers = std::move(answers);
+		provider.name = "Example";
+		provider.authorization_url = "https://auth.example.com/authorize";
+		provider.token_url = "https://auth.example.com/token";
+		client.id = "app";
+		client.secret = "client-secret";
+	}
+	TokenAccess Access() {
+		TokenAccess access {{site, pool, governor, clock}, &redactor};
+		return access;
+	}
+	RefreshGrant Refresh() {
+		return RefreshGrant(
+		    Access(), provider, client, store, "login",
+		    [this] {
+			    stored_asked++;
+			    return stored;
+		    },
+		    [this](const std::string &t) { kept.push_back(t); });
+	}
+	//! As a scan does it.
+	std::string Token(const std::string &rejected = "") {
+		auto grant = Refresh();
+		return store.AccessToken("login", rejected, canceller, grant);
+	}
+	LoginError Failure(const std::string &rejected = "") {
+		try {
+			Token(rejected);
+		} catch (LoginError &e) {
+			for (auto secret : {"client-secret", "refresh-", "access-"}) {
+				CHECK(std::string(e.what()).find(secret) == std::string::npos);
+			}
+			return e;
+		}
+		FAIL("no exception");
+		throw std::logic_error("unreachable");
+	}
+	std::vector<std::string> Sent() const { // the refresh tokens
+		std::vector<std::string> out;
+		for (auto &b : site.bodies) {
+			const auto at = b.find("refresh_token=");
+			out.push_back(at == std::string::npos ? "" : b.substr(at + 14, b.find('&', at) - at - 14));
+		}
+		return out;
+	}
+};
+using List = std::vector<std::string>;
+
+struct Lost {
+	const char *name;
+	Attempt attempt;
+};
+std::vector<Lost> LostAnswers() {
+	return {{"dropped while sending", Fail(Failure::SEND, Sent::MAYBE)},
+	        {"dropped after sending", Fail(Failure::RECEIVE, Sent::YES)},
+	        {"no answer in time", Fail(Failure::DEADLINE, Sent::YES)},
+	        {"answer too large", Fail(Failure::TOO_LARGE, Sent::YES)},
+	        {"half an answer", Answer(200, {}, "{\"access_token\":\"access-2\",\"refresh_tok")},
+	        {"a gateway gave up", Answer(504, {}, "<html>")},
+	        {"an error after it acted", Answer(500)},
+	        {"unavailable", Refused("temporarily_unavailable", "busy", 503)}};
+}
+} // namespace
+
+TEST_CASE("a refresh sends the stored token and keeps the new one", "[oauth2][refresh]") {
+	Setup s({Tokens("access-1", "refresh-2"), Tokens("access-2", "refresh-3")});
+	CHECK(s.Token() == "access-1");
+	CHECK(s.site.bodies[0] == "grant_type=refresh_token&refresh_token=refresh-1&client_id=app&client_secret=client-secret");
+	CHECK(s.site.repeats[0] == Repeat::NEVER);
+	CHECK(s.kept == List {"refresh-2"});
+	CHECK(s.Token() == "access-1");
+	CHECK(s.site.bodies.size() == 1);
+
+	CHECK(s.Token("access-1") == "access-2"); // the secret still has the old one: it is written after the statement
+	CHECK(s.Sent() == List {"refresh-1", "refresh-2"});
+	CHECK(s.kept == List {"refresh-2", "refresh-3"});
+	for (auto secret : {"client-secret", "refresh-1", "refresh-2", "access-1", "access-2"}) {
+		CHECK(s.redactor.Redact(secret) == "***");
+	}
+}
+
+TEST_CASE("a site that keeps the refresh token, by silence or by repeating it", "[oauth2][refresh]") {
+	Setup s({Tokens("access-1"), Tokens("access-2", "refresh-1"), Tokens("access-3")});
+	s.Token();
+	s.Token("access-1");
+	CHECK(s.Token("access-2") == "access-3");
+	CHECK(s.Sent() == List {"refresh-1", "refresh-1", "refresh-1"});
+	CHECK(s.kept.empty());
+}
+
+TEST_CASE("a refresh whose answer is lost is never sent again and asks for a new login", "[oauth2][refresh]") {
+	for (auto &lost : LostAnswers()) {
+		INFO(lost.name);
+		Setup s({lost.attempt});
+		auto e = s.Failure();
+		CHECK(e.problem == LoginProblem::LOST);
+		CHECK(e.NeedsLogin());
+		CHECK(std::string(e.what()).find("a new login is needed") != std::string::npos);
+		CHECK(s.site.bodies.size() == 1);
+		auto again = s.Failure();
+		CHECK(again.problem == LoginProblem::NEEDS_LOGIN);
+		CHECK(s.site.bodies.size() == 1);
+
+		// until there is a newer token: a login, perhaps by another process
+		s.stored = "refresh-9";
+		s.site.answers = {Tokens("access-9", "refresh-10")};
+		CHECK(s.Token() == "access-9");
+		CHECK(s.Sent() == List {"refresh-1", "refresh-9"});
+	}
+	Setup s({Fail(Failure::RECEIVE, Sent::YES)});
+	CHECK(s.Failure().what() == std::string("the answer of Example to the refresh was lost (it broke), so the refresh token may be used up: "
+	                                        "a new login is needed"));
+	CHECK(s.Failure().what() == std::string("the last refresh token for Example has been used up or refused: a new login is needed"));
+}
+
+TEST_CASE("a refresh is sent again if the site cannot have seen it", "[oauth2][refresh]") {
+	Setup s({Fail(Failure::CONNECT, Sent::NO), Fail(Failure::RESOLVE, Sent::NO), Answer(429, {{"retry-after", "7"}}), Tokens("access-1")});
+	CHECK(s.Token() == "access-1");
+	CHECK(s.Sent() == List(4, "refresh-1"));
+	CHECK(s.clock.Slept() == 500 + 1000 + 7000);
+
+	Setup down({});
+	for (int i = 0; i < 6; i++) {
+		down.site.answers.push_back(Fail(Failure::CONNECT, Sent::NO));
+	}
+	CHECK(down.Failure().problem == LoginProblem::UNAVAILABLE);
+	CHECK(down.site.bodies.size() == 6);
+	down.site.answers = {Tokens("access-1")}; // the login is as good as before
+	CHECK(down.Token() == "access-1");
+}
+
+TEST_CASE("an answer that did not use the refresh token leaves the login alone", "[oauth2][refresh]") {
+	for (auto &first : {Refused("invalid_client", "wrong secret client-secret", 401), Answer(403, {}, "<html>"), Answer(404), Answer(302)}) {
+		INFO(first.response.status);
+		Setup s({first, Tokens("access-1")});
+		CHECK_FALSE(s.Failure().NeedsLogin());
+		CHECK(s.Token() == "access-1");
+		CHECK(s.Sent() == List {"refresh-1", "refresh-1"});
+	}
+	Setup s({Refused("invalid_client", "wrong secret client-secret", 401)});
+	auto e = s.Failure();
+	CHECK(e.problem == LoginProblem::REFUSED);
+	CHECK(e.error.code == "invalid_client");
+	CHECK(e.what() == std::string("Example refused the refresh (invalid_client: wrong secret ***)"));
+}
+
+TEST_CASE("a refused refresh token is looked up once more, then a login is needed", "[oauth2][refresh]") {
+	Setup s({Refused("invalid_grant", "expired: refresh-1")});
+	auto e = s.Failure();
+	CHECK(e.problem == LoginProblem::NEEDS_LOGIN);
+	CHECK(e.what() == std::string("Example refused the refresh (invalid_grant: expired: ***): a new login is needed"));
+	CHECK(s.stored_asked == 2);
+	CHECK(s.Failure().problem == LoginProblem::NEEDS_LOGIN);
+	CHECK(s.site.bodies.size() == 1); // known without asking the site again
+
+	Setup raced({Refused("invalid_grant"), Tokens("access-1", "refresh-6")});
+	raced.site.during = [&] { raced.stored = "refresh-5"; }; // another process was faster
+	CHECK(raced.Token() == "access-1");
+	CHECK(raced.Sent() == List {"refresh-1", "refresh-5"});
+
+	Setup twice({Refused("invalid_grant"), Refused("invalid_grant")});
+	int n = 1;
+	twice.site.during = [&] { twice.stored = "refresh-1" + std::to_string(n++); };
+	CHECK(twice.Failure().problem == LoginProblem::NEEDS_LOGIN);
+	CHECK(twice.site.bodies.size() == 2); // no endless race
+
+	Setup consent({Refused("interaction_required")});
+	CHECK(consent.Failure().NeedsLogin());
+}
+
+TEST_CASE("a token that another process has renewed is used before the own old one", "[oauth2][refresh]") {
+	Setup s({Tokens("access-1", "refresh-2"), Tokens("access-4", "refresh-5")});
+	s.Token();
+	s.stored = "refresh-4"; // this process never sent it, so it is newer than refresh-2, which a strict site would take for stolen
+	CHECK(s.Token("access-1") == "access-4");
+	CHECK(s.Sent() == List {"refresh-1", "refresh-4"});
+}
+
+TEST_CASE("a site that never rotates: a refresh is repeated like a read", "[oauth2][refresh]") {
+	Setup s({Fail(Failure::RECEIVE, Sent::YES), Answer(503), Tokens("access-1")});
+	s.provider.refresh_tokens_rotate = false;
+	CHECK(s.Token() == "access-1");
+	CHECK(s.site.repeats[0] == Repeat::SAFE);
+	CHECK(s.site.bodies.size() == 3);
+
+	s.site.answers = {Refused("invalid_grant")};
+	CHECK(s.Failure("access-1").NeedsLogin());
+	CHECK(s.Failure("access-1").NeedsLogin());
+	CHECK(s.site.bodies.size() == 4);
+
+	Setup surprise({Tokens("access-1", "refresh-2"), Tokens("access-2")});
+	surprise.provider.refresh_tokens_rotate = false;
+	surprise.Token();
+	CHECK(surprise.kept == List {"refresh-2"});
+	surprise.Token("access-1");
+	CHECK(surprise.Sent() == List {"refresh-1", "refresh-2"}); // the stored one is older
+
+	Setup away({});
+	away.provider.refresh_tokens_rotate = false;
+	for (int i = 0; i < 6; i++) {
+		away.site.answers.push_back(Fail(Failure::RECEIVE, Sent::YES));
+	}
+	CHECK(away.Failure().problem == LoginProblem::UNAVAILABLE);
+	away.site.answers = {Tokens("access-1")};
+	CHECK(away.Token() == "access-1");
+}
+
+TEST_CASE("stopping a query does not cost the login", "[oauth2][refresh][cancel]") {
+	SECTION("before the request") {
+		Setup s({Tokens("access-1")});
+		s.canceller.stopped = [] { return true; };
+		CHECK(s.Failure().problem == LoginProblem::CANCELLED);
+		CHECK(s.site.bodies.empty());
+		s.canceller.stopped = nullptr;
+		CHECK(s.Token() == "access-1");
+	}
+	SECTION("in the pause after a refusal") {
+		Setup s({Answer(429, {{"retry-after", "30"}}), Tokens("access-1")});
+		s.canceller.stopped = [&] { return !s.site.bodies.empty(); };
+		CHECK(s.Failure().problem == LoginProblem::CANCELLED);
+		s.canceller.stopped = nullptr;
+		CHECK(s.Token() == "access-1");
+	}
+	SECTION("while the request is under way: the answer is worth waiting for") {
+		Setup s({Tokens("access-1", "refresh-2")});
+		bool stop = false;
+		s.site.during = [&] { stop = true; };
+		s.canceller.stopped = [&] { return stop; };
+		CHECK(s.Token() == "access-1");
+		CHECK(s.kept == List {"refresh-2"});
+	}
+}
+
+TEST_CASE("a refresh starts only in time, and then has time for its answer", "[oauth2][refresh][cancel]") {
+	Setup s({Tokens("access-1")});
+	s.canceller.deadline = s.clock.now + milliseconds(100);
+	const auto start = s.clock.now;
+	CHECK(s.Token() == "access-1");
+	CHECK(s.site.deadlines[0] == start + seconds(60));
+
+	Setup late({});
+	late.canceller.deadline = late.clock.now;
+	CHECK(late.Failure().problem == LoginProblem::DEADLINE);
+
+	Setup paused({Answer(429, {{"retry-after", "30"}})});
+	paused.canceller.deadline = paused.clock.now + seconds(10);
+	CHECK(paused.Failure().problem == LoginProblem::UNAVAILABLE); // the 429, not a time-out without a reason
+	CHECK(paused.clock.slept.empty());
+	paused.site.answers = {Tokens("access-1")};
+	paused.canceller.deadline = paused.clock.now + seconds(10);
+	CHECK(paused.Failure().problem == LoginProblem::DEADLINE); // the pause is still on
+	CHECK(paused.clock.slept.empty());
+	paused.canceller.deadline = TimePoint::max();
+	CHECK(paused.Token() == "access-1");
+}
+
+TEST_CASE("what fails before sending does not cost the login", "[oauth2][refresh]") {
+	Setup s({Tokens("access-1")});
+	s.client.secret.clear();
+	s.client.assertion = []() -> std::string { throw std::runtime_error("no key file"); };
+	auto grant = s.Refresh();
+	CHECK_THROWS_AS(s.store.AccessToken("login", "", s.canceller, grant), std::runtime_error);
+	s.client.assertion = nullptr;
+	CHECK(s.Token() == "access-1");
+
+	Setup empty({});
+	empty.stored.clear();
+	CHECK(empty.Failure().problem == LoginProblem::NEEDS_LOGIN);
+}
+
+TEST_CASE("client credentials are repeated like a read", "[oauth2][client-credentials]") {
+	Setup s({Fail(Failure::RECEIVE, Sent::YES), Answer(503), Tokens("access-1", "", 0)});
+	s.client.scope = "read";
+	ClientCredentialsGrant grant(s.Access(), s.provider, s.client);
+	auto r = grant.Fetch("", s.canceller);
+	CHECK(r.tokens.access_token == "access-1");
+	CHECK(r.tokens.expires_in == 1800); // the provider's default
+	CHECK_FALSE(r.rotated);
+	CHECK(s.site.bodies[2] == "grant_type=client_credentials&scope=read&client_id=app&client_secret=client-secret");
+	CHECK(s.site.repeats[0] == Repeat::SAFE);
+	CHECK(s.redactor.Redact("access-1") == "***");
+
+	s.provider.client_authentication = ClientAuthentication::BASIC;
+	s.site.answers = {Refused("invalid_client", "bad", 401)};
+	ClientCredentialsGrant basic(s.Access(), s.provider, s.client);
+	try {
+		basic.Fetch("", s.canceller);
+		FAIL("no exception");
+	} catch (LoginError &e) {
+		CHECK(e.problem == LoginProblem::REFUSED);
+	}
+	CHECK(s.site.authorizations.back() == "Basic " + Base64Encode("app:client-secret"));
+	CHECK(s.site.bodies.size() == 4); // the same login again would not help
+}
+
+TEST_CASE("only the caller's own lack of time counts as its deadline", "[oauth2][client-credentials][cancel]") {
+	for (int left : {10, 100}) {
+		Setup s({Fail(Failure::DEADLINE, Sent::YES)});
+		s.canceller.deadline = s.clock.now + seconds(left); // the request itself gets 60
+		ClientCredentialsGrant grant(s.Access(), s.provider, s.client);
+		try {
+			grant.Fetch("", s.canceller);
+			FAIL("no exception");
+		} catch (LoginError &e) { // DEADLINE makes a waiting query take over, UNAVAILABLE ends its wait too
+			CHECK(e.problem == (left < 60 ? LoginProblem::DEADLINE : LoginProblem::UNAVAILABLE));
+		}
+	}
+}
+
+TEST_CASE("an assertion works once: every repeat has a new one", "[oauth2][client-credentials]") {
+	Setup s({Fail(Failure::RECEIVE, Sent::YES), Answer(503), Answer(429), Tokens("access-1")});
+	int made = 0;
+	s.client.secret.clear();
+	s.client.assertion = [&] { return "assertion-" + std::to_string(++made); };
+	ClientCredentialsGrant grant(s.Access(), s.provider, s.client);
+	CHECK(grant.Fetch("", s.canceller).tokens.access_token == "access-1");
+	REQUIRE(s.site.bodies.size() == 4);
+	for (size_t i = 0; i < 4; i++) {
+		CHECK(s.site.bodies[i].find("client_assertion=assertion-" + std::to_string(i + 1)) != std::string::npos);
+		CHECK(s.site.repeats[i] == Repeat::NEVER);
+	}
+}
+
+TEST_CASE("a code is exchanged once", "[oauth2][code]") {
+	Setup s({Tokens("access-1", "refresh-1")});
+	const auto login = StartLogin(s.provider, s.client, "http://localhost:1/");
+	auto t = ExchangeCode(s.Access(), s.provider, s.client, login, "the-code", s.canceller);
+	CHECK(t.access_token == "access-1");
+	CHECK(t.refresh_token == "refresh-1");
+	CHECK(s.site.bodies[0] == "grant_type=authorization_code&code=the-code&redirect_uri=http%3A%2F%2Flocalhost%3A1%2F&code_verifier=" +
+	                              login.verifier + "&client_id=app&client_secret=client-secret");
+	CHECK(s.site.repeats[0] == Repeat::NEVER);
+
+	for (auto &lost : LostAnswers()) {
+		INFO(lost.name);
+		s.site.bodies.clear();
+		s.site.answers = {lost.attempt};
+		try {
+			ExchangeCode(s.Access(), s.provider, s.client, login, "the-code", s.canceller);
+			FAIL("no exception");
+		} catch (LoginError &e) {
+			CHECK(e.problem == LoginProblem::LOST);
+		}
+		CHECK(s.site.bodies.size() == 1);
+		s.clock.now += seconds(60); // a throttled site's pause
+	}
+	s.site.answers = {Refused("invalid_grant", "code the-code, verifier " + login.verifier.substr(20, 60))};
+	try {
+		ExchangeCode(s.Access(), s.provider, s.client, login, "the-code", s.canceller);
+		FAIL("no exception");
+	} catch (LoginError &e) {
+		CHECK(e.problem == LoginProblem::NEEDS_LOGIN);
+		CHECK(e.what() == std::string("Example refused the login (invalid_grant: code ***, verifier ***): a new login is needed"));
+	}
+	s.provider.pkce = false;
+	s.site.answers = {Tokens("access-1")};
+	ExchangeCode(s.Access(), s.provider, s.client, StartLogin(s.provider, s.client, "http://localhost:1/"), "the-code", s.canceller);
+	CHECK(s.site.bodies.back().find("code_verifier") == std::string::npos);
+}
