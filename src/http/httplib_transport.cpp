@@ -92,6 +92,14 @@ public:
 #endif
 		return copy != INVALID_SOCKET;
 	}
+	//! Acknowledges now what has arrived. Without it, a peer that sends small pieces and collects them (Nagle's algorithm, the
+	//! default of a socket) waits 40 ms before the next one: Linux delays acknowledgements on a connection in use. The system
+	//! forgets the wish soon, so it is repeated for every piece.
+	void Acknowledge() {
+#ifdef __linux__
+		lib::set_socket_opt(copy, IPPROTO_TCP, TCP_QUICKACK, 1);
+#endif
+	}
 	//! Ends every wait on the connection, whoever is in it.
 	void Shutdown() {
 		if (copy != INVALID_SOCKET) {
@@ -225,6 +233,10 @@ struct Flight {
 	void Shutdown() {
 		std::lock_guard<std::mutex> guard(lock);
 		socket.Shutdown();
+	}
+	void Acknowledge() {
+		std::lock_guard<std::mutex> guard(lock);
+		socket.Acknowledge();
 	}
 	//! Runs the caller's code, unless the caller has gone or wants to go. False if it did not run or has thrown.
 	template <class F>
@@ -562,6 +574,7 @@ struct Work {
 	//! Status and headers are there, a body may follow.
 	bool Begin(const lib::Response &r) {
 		last_progress = steady_clock::now();
+		flight->Acknowledge();
 		const auto encoding = Lower(r.get_header_value("Content-Encoding"));
 		const bool zipped = decode && (encoding == "gzip" || encoding == "x-gzip");
 		TakeStatus(r, zipped);
@@ -593,6 +606,7 @@ struct Work {
 	}
 	bool Receive(const char *data, size_t size) {
 		last_progress = steady_clock::now();
+		flight->Acknowledge();
 		if (!gunzip) {
 			return Keep(data, size);
 		}

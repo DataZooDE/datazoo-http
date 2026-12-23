@@ -158,6 +158,37 @@ TEST_CASE("only a connection that is in order is reusable", "[http][transport]")
 	CHECK(a.reusable == expected);
 }
 
+#ifdef __linux__ // elsewhere a program has no say in when the system acknowledges
+TEST_CASE("a site that sends an answer in small pieces is not kept waiting", "[http][transport]") {
+	auto options = GENERATE(false, true) ? Tls() : Options();
+	options.nodelay = false;
+	std::vector<std::string> pieces;
+	SECTION("head and body") {
+		pieces = {"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n", "ok"};
+	}
+	SECTION("chunks") {
+		pieces = {"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", "1\r\no\r\n", "1\r\nk\r\n", "0\r\n\r\n"};
+	}
+	Site s(options, [&](Peer &p) {
+		Asked asked;
+		while (p.Next(asked)) {
+			for (auto &piece : pieces) {
+				p.Write(piece);
+			}
+		}
+	});
+	HttplibTransport t(Config());
+	auto c = t.Open(Get(s).origin);
+	Send(*c, Get(s));
+	const auto start = steady_clock::now();
+	for (int i = 0; i < 20; i++) {
+		REQUIRE(Send(*c, Get(s)).response.body == "ok");
+	}
+	CHECK(Since(start) < 400); // a delayed acknowledgement takes 40 ms
+	CHECK(s.connections == 1);
+}
+#endif
+
 TEST_CASE("bytes nobody asked for do not become the next answer", "[http][transport]") {
 	const bool together = GENERATE(false, true);
 	Site s(GENERATE(false, true) ? Tls() : Options(), [&](Peer &p) {

@@ -77,6 +77,9 @@ sends 0 while it is still busy. `jitter` spreads the own delays, for many proces
 - A repeatable request that fails at once on a reused connection is retried on a fresh one without counting as an attempt.
 - Never one connection per thread: DuckDB 2.0's async pool may have 256 threads.
 - Closing never waits for the peer.
+- On Linux every piece of an answer is acknowledged at once. Otherwise a site that sends head and body separately and leaves
+  Nagle's algorithm on is held up for 40 ms per answer, but only on reused connections. Nothing is done
+  about it on macOS and Windows, and it was not measured there.
 
 ### Governor
 

@@ -214,6 +214,7 @@ struct Options {
 	const Authority *client_ca = nullptr;    // asks for a client certificate and refuses without
 	int newest_tls = TLS1_3_VERSION, oldest_tls = 0;
 	const char *address = "127.0.0.1";
+	bool nodelay = true;                     // false: a small write waits until the one before it is acknowledged
 };
 
 class Site {
@@ -325,8 +326,8 @@ private:
 			if (s == kNone) {
 				continue;
 			}
-			const int on = 1;
-			setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&on), sizeof(on));
+			const int on = 1, nodelay = options.nodelay;
+			setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&nodelay), sizeof(nodelay));
 #ifdef SO_NOSIGPIPE // macOS: a SIGPIPE goes to the process, so blocking it in the site's threads is not enough
 			setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
 #endif
