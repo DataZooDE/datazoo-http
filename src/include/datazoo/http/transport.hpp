@@ -26,7 +26,7 @@ enum class Failure {
 	NONE,
 	RESOLVE,
 	CONNECT, // also a connection that broke during the TLS handshake
-	TLS,     // one side refused the other, or did not go on in time
+	TLS,     // the handshake failed: one side refused the other, or did not go on in time
 	SEND,
 	RECEIVE,
 	TOO_LARGE, // more than Request::max_body_bytes
@@ -40,6 +40,7 @@ struct Attempt {
 	Failure failure = Failure::NONE;
 	Sent sent = Sent::NO;
 	std::string error;          // for the user; empty without a failure
+	bool distrusted = false;    // with Failure::TLS: the site's certificate was refused, which a repeat does not change
 	bool sink_touched = false;  // bytes went to Request::sink
 	bool opened = false;        // a connection was opened for it, or tried to be
 	bool reusable = false;      // the connection may take another request

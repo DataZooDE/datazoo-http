@@ -183,8 +183,33 @@ TEST_CASE("a throttled site pauses every request to it", "[http][exchange][gover
 	CHECK(w.clock.Slept() == 5000);
 }
 
+TEST_CASE("a TLS handshake that failed is repeated twice at most, whatever the request does", "[http][exchange]") {
+	const auto failed = Fail(Failure::TLS, Sent::NO);
+	auto refused = failed;
+	refused.distrusted = true;
+	for (auto repeat : {Repeat::SAFE, Repeat::IDEMPOTENT, Repeat::NOT_PROCESSED_ONLY}) {
+		World once({failed, Answer(200)});
+		CHECK(once.Run(With(repeat)).attempts == 2);
+		World ever({failed});
+		ever.policy.max_retries = 10;
+		const auto o = ever.Run(With(repeat));
+		CHECK(o.attempts == 3);
+		CHECK(o.attempt.failure == Failure::TLS);
+		World untrusted({refused, Answer(200)});
+		CHECK(untrusted.Run(With(repeat)).attempts == 1);
+		World not_at_all({failed, Answer(200)});
+		not_at_all.policy.max_retries = 0;
+		CHECK(not_at_all.Run(With(repeat)).attempts == 1);
+	}
+	World never({failed, Answer(200)});
+	CHECK(never.Run(With(Repeat::NEVER)).attempts == 1);
+	World mixed({failed, Answer(503), failed, Answer(503), failed, Answer(200)});
+	mixed.policy.max_retries = 10;
+	CHECK(mixed.Run().attempts == 5);
+}
+
 TEST_CASE("what cannot get better is not repeated", "[http][exchange]") {
-	for (auto f : {Failure::TLS, Failure::TOO_LARGE, Failure::SINK}) {
+	for (auto f : {Failure::TOO_LARGE, Failure::SINK}) {
 		World w({Fail(f, Sent::NO), Answer(200)});
 		auto o = w.Run();
 		CHECK(o.attempts == 1);

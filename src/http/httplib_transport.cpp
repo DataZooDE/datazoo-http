@@ -228,6 +228,7 @@ struct Flight {
 	// the worker's, then the caller's once it is done
 	Failure failure = Failure::NONE;
 	std::string error;
+	bool distrusted = false;
 	bool reusable = false;
 
 	void Shutdown() {
@@ -726,10 +727,12 @@ struct Work {
 			case lib::Error::SSLServerVerification:
 			case lib::Error::SSLLoadingCerts:
 				failure = Failure::TLS;
+				flight->distrusted = true;
 				text = "the certificate of " + origin.host + " is not trusted" + (client->distrust.empty() ? "" : ": " + client->distrust);
 				break;
 			case lib::Error::SSLServerHostnameVerification:
 				failure = Failure::TLS;
+				flight->distrusted = true;
 				text = "the certificate is not for " + origin.host;
 				break;
 			case lib::Error::SSLConnection:
@@ -950,6 +953,7 @@ private:
 			client = std::move(work->client);
 			a.failure = flight.failure;
 			a.error = flight.error;
+			a.distrusted = flight.distrusted;
 			a.reusable = flight.reusable && !stopping;
 		} else {
 			worker.detach();

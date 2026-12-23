@@ -118,6 +118,7 @@ private:
 	bool have_authorization = false;
 	bool renewed = false;
 	int attempts = 0;
+	int failed_handshakes = 0;
 	Governor::Permit last_permit;
 	bool finished = false;
 	TimePoint not_before = TimePoint::min();

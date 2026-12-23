@@ -12,6 +12,7 @@ void CheckRefused(const TransportConfig &c, Site &s, const std::string &error) {
 	r.body = "secret";
 	auto a = Once(c, r);
 	CHECK(a.failure == Failure::TLS);
+	CHECK(a.distrusted);
 	CHECK(a.sent == Sent::NO);
 	CHECK(a.error == error);
 	CHECK(s.requests == 0);
@@ -66,6 +67,7 @@ TEST_CASE("TLS 1.2 or newer", "[http][transport][tls]") {
 	Site eleven(o, Ok);
 	auto a = Once(Config(), Get(eleven));
 	CHECK(a.failure == Failure::TLS);
+	CHECK_FALSE(a.distrusted);
 	CHECK(a.sent == Sent::NO);
 	CHECK(a.error == "no secure connection to localhost: the TLS handshake failed");
 }

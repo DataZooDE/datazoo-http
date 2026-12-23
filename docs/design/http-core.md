@@ -57,6 +57,9 @@ API says more, for example with a code in the body:
 | `FAILED`: the site may have acted | only if `Repeat` allows a second time |
 | `REFUSED`: it has not acted | for all but `NEVER` |
 
+**A failed TLS handshake** (an alert, or no answer in time) is repeated twice at most, for all but `NEVER`: nothing went out. A refused
+certificate is final at once. Both are `Failure::TLS`; `Attempt::distrusted` tells them apart for a caller with a loop of its own.
+
 After a 401 the login is asked once for a better token: for `SAFE` and `IDEMPOTENT`, and for `NOT_PROCESSED_ONLY` if the judge calls the 401
 `REFUSED`. Without a better token a 401 is never repeated.
 

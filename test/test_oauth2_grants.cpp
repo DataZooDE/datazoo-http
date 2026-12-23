@@ -453,7 +453,9 @@ TEST_CASE("a grant without a class of its own", "[oauth2][request-token]") {
 }
 
 TEST_CASE("a LoginError says what the site answered, with the site's own codes if they are named", "[oauth2][request-token]") {
-	Setup s({Refused("gone_client", "x", 401), Refused("gone_client", "no such client", 401), Answer(200, {}, "{}"), Fail(Failure::TLS, Sent::NO)});
+	auto no_answer = Fail(Failure::TLS, Sent::NO);
+	no_answer.distrusted = true;
+	Setup s({Refused("gone_client", "x", 401), Refused("gone_client", "no such client", 401), Answer(200, {}, "{}"), no_answer});
 	auto failure = [&] {
 		try {
 			RequestToken(s.Access(), s.provider, s.client, {{"grant_type", "x"}, {"assertion", "secret-1"}}, Repeat::SAFE, s.canceller);

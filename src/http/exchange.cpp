@@ -12,6 +12,7 @@ namespace http {
 using std::chrono::milliseconds;
 
 namespace {
+constexpr int kHandshakes = 3;                  // in all, for one request
 constexpr milliseconds kAsk {10};               // how often a wait asks whether to stop
 constexpr milliseconds kClosedWhileIdle {1000}; // a reused connection that fails sooner had been closed by the site
 
@@ -171,6 +172,8 @@ bool Exchange::MayRepeat(const Attempt &a, Verdict verdict) const {
 	switch (a.failure) {
 	case Failure::NONE:
 		return a.response.status != 401 && (verdict == Verdict::REFUSED || (verdict == Verdict::FAILED && Repeatable()));
+	case Failure::TLS: // nothing went out; each may have taken the whole connect time-out
+		return !a.distrusted && failed_handshakes < kHandshakes;
 	case Failure::RESOLVE:
 	case Failure::CONNECT:
 	case Failure::SEND:
@@ -284,6 +287,7 @@ Exchange::Step Exchange::Advance() {
 		}
 		break;
 	}
+	failed_handshakes += a.failure == Failure::TLS;
 	const auto judged = a.Answered() ? policy.Judge(a) : Judgement();
 	const auto own = OwnDelay();
 	const auto asked = a.Answered() ? Asked(a, own) : milliseconds(-1);
