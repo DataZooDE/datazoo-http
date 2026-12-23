@@ -460,12 +460,14 @@ TEST_CASE("the thread that resumes a scan may hold the last reference to it", "[
 	// on a thread that the scan's own queue or timer waits for.
 	struct LastOwner : duckdb::Task {
 		std::unique_ptr<PagedScan> scan;
+		std::shared_ptr<void> parts; // as a product keeps its pool and governor: in a catalog that may be detached
 		std::promise<void> destroyed;
 		duckdb::TaskExecutionResult Execute(duckdb::TaskExecutionMode) override {
 			return duckdb::TaskExecutionResult::TASK_FINISHED;
 		}
 		void Reschedule() override {
 			scan.reset();
+			parts.reset();
 			destroyed.set_value();
 		}
 		std::string TaskType() const override {
@@ -484,6 +486,12 @@ TEST_CASE("the thread that resumes a scan may hold the last reference to it", "[
 			        new fake::Source(site, name, "&latency=30&pad=0&token=x", static_cast<int64_t>(range), 1000, 100, 0));
 		    },
 		    {site, site.pool, site.governor, Clock::System()}};
+		std::promise<uint32_t> limit_at_release;
+		owner->parts = std::shared_ptr<void>(nullptr, [&](void *) {
+			std::lock_guard<std::mutex> guard(site.governor.lock);
+			limit_at_release.set_value(site.governor.governor.Limit());
+		});
+		options.owner = owner->parts;
 		owner->scan.reset(new PagedScan(*db.con.context, std::move(options), "Site cannot be reached"));
 		duckdb::InterruptState state {duckdb::weak_ptr<duckdb::Task>(owner)};
 		duckdb::TableFunctionInput input(nullptr, nullptr, nullptr);
@@ -502,6 +510,9 @@ TEST_CASE("the thread that resumes a scan may hold the last reference to it", "[
 		for (int i = 0; i < 1000 && limit() != 1; i++) {
 			std::this_thread::sleep_for(milliseconds(1));
 		}
+		auto released = limit_at_release.get_future();
+		REQUIRE(released.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+		CHECK(released.get() == 1); // the parts outlive the scan
 		CHECK(limit() == 1); // the scan has closed its queue and deregistered
 		CHECK(site.active == 0);
 	}

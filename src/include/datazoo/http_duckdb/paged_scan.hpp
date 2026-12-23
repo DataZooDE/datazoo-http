@@ -48,7 +48,7 @@ struct PagedScanOptions {
 	size_t streams = 4;
 	//! The source of a range, asked once per range in rising order, on a scan thread. Must not send requests.
 	std::function<std::unique_ptr<PageSource>(size_t range)> open;
-	//! Its parts have to outlive the scan.
+	//! See `owner`.
 	ExchangeParts parts;
 	Policy policy;
 	//! Asked by several threads at a time. May be null.
@@ -60,6 +60,9 @@ struct PagedScanOptions {
 	//! Instead of `ranges` and `open`. Its requests come on top of `streams`, one at a time; the next one goes out when fewer than
 	//! `streams` ranges are left to open. What the ranges hold until then is not counted as memory.
 	std::shared_ptr<RangeListing> listing;
+	//! Owns `parts` and whatever `open` refers to; let go after the last use. A scan may still be closing on another thread when
+	//! its query is over and the database is detached.
+	std::shared_ptr<const void> owner;
 };
 
 //! A member of the product's global state. On DuckDB 2.0 waiting requests are on DuckDB's async pool and a scan without a page

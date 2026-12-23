@@ -229,7 +229,7 @@ public:
 		}
 	}
 
-	PagedScanOptions options;
+	PagedScanOptions options; // the first member, so that its owner goes last
 
 private:
 	size_t AtOnce() const {
