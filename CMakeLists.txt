@@ -64,6 +64,13 @@ set(DATAZOO_OAUTH2_DUCKDB_SOURCES
     src/oauth2_secret_token_manager.cpp
 )
 
+# What a scan needs from DuckDB: cancellation, sandbox, HTTP log, PagedScan. Uses internal DuckDB API in fetcher.cpp only.
+set(DATAZOO_HTTP_DUCKDB_SOURCES
+    src/http_duckdb/query.cpp
+    src/http_duckdb/fetcher.cpp
+    src/http_duckdb/paged_scan.cpp
+)
+
 if(DATAZOO_OAUTH2_HAS_PARENT)
     add_library(datazoo_oauth2 STATIC
         ${DATAZOO_OAUTH2_PURE_SOURCES}
@@ -90,6 +97,18 @@ if(DATAZOO_OAUTH2_HAS_PARENT)
     target_include_directories(datazoo_oauth2 PRIVATE ${DUCKDB_COMPAT_INCLUDE})
     target_link_libraries(datazoo_oauth2 PUBLIC OpenSSL::SSL OpenSSL::Crypto)
 
+    # A target of its own: datazoo_oauth2 does not need scans. The DuckDB line is read from the source tree that is being built,
+    # not with __has_include, which would also find the headers of a DuckDB installed on the machine.
+    if(EXISTS "${CMAKE_SOURCE_DIR}/src/include/duckdb/common/serializer/async_task_queue.hpp")
+        set(DATAZOO_HTTP_DUCKDB_2 1)
+    else()
+        set(DATAZOO_HTTP_DUCKDB_2 0)
+    endif()
+    add_library(datazoo_http_duckdb STATIC ${DATAZOO_HTTP_DUCKDB_SOURCES})
+    target_compile_definitions(datazoo_http_duckdb PRIVATE DATAZOO_HTTP_DUCKDB_2=${DATAZOO_HTTP_DUCKDB_2})
+    target_include_directories(datazoo_http_duckdb PRIVATE ${DUCKDB_COMPAT_INCLUDE})
+    target_link_libraries(datazoo_http_duckdb PUBLIC datazoo_oauth2)
+
     # See the note on the unit-test target below: oauth2_browser.cpp needs
     # platform libraries on macOS and Windows. PUBLIC so a consumer linking
     # this static library inherits them -- otherwise the undefined symbols
@@ -114,7 +133,7 @@ if(DATAZOO_OAUTH2_HAS_PARENT)
     # standalone build) is unaffected. Same pattern as posthog-telemetry.
     if(DEFINED DUCKDB_EXPORT_SET)
         install(
-            TARGETS datazoo_oauth2
+            TARGETS datazoo_oauth2 datazoo_http_duckdb
             EXPORT "${DUCKDB_EXPORT_SET}"
             LIBRARY DESTINATION "${INSTALL_LIB_DIR}"
             ARCHIVE DESTINATION "${INSTALL_LIB_DIR}"
