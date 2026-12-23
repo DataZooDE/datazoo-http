@@ -479,3 +479,35 @@ TEST_CASE("an attempt says whether a connection was opened for it", "[http][tran
 	std::this_thread::sleep_for(milliseconds(100));
 	CHECK(Send(*c, Get(s)).opened); // the old one was closed in between, which the transport notices itself
 }
+
+TEST_CASE("a connection that breaks during the TLS handshake counts as one that could not be made", "[http][transport]") {
+	const bool reset = GENERATE(false, true);
+	Site s(Options(), [&](Peer &p) {
+		p.Read(); // the client's greeting
+		if (reset) {
+			p.Reset();
+		}
+	});
+	auto a = Once(Config(), Request::Make("GET", ParseUrl("https://localhost:" + std::to_string(s.port) + "/")));
+	CHECK(a.failure == Failure::CONNECT); // which a policy may repeat
+	CHECK(a.sent == Sent::NO);
+	CHECK(a.error == "no secure connection to localhost: the connection broke during the TLS handshake");
+}
+
+TEST_CASE("a TLS handshake that both sides finished with a refusal is final", "[http][transport]") {
+	SECTION("not TLS at all") {
+		Site s(Options(), [](Peer &p) {
+			p.Read();
+			p.Write("HTTP/1.1 400 Bad Request\r\n\r\n");
+			std::this_thread::sleep_for(milliseconds(100));
+		});
+		auto a = Once(Config(), Request::Make("GET", ParseUrl("https://localhost:" + std::to_string(s.port) + "/")));
+		CHECK(a.failure == Failure::TLS);
+	}
+	SECTION("a certificate nobody trusts") {
+		Site s(Tls(), [](Peer &p) { p.Stall(); });
+		auto c = Config();
+		c.ca_pem = site::Authority("someone else").Cert();
+		CHECK(Once(c, Get(s)).failure == Failure::TLS);
+	}
+}

@@ -25,8 +25,8 @@ enum class Sent { NO, MAYBE, YES };
 enum class Failure {
 	NONE,
 	RESOLVE,
-	CONNECT,
-	TLS,
+	CONNECT, // also a connection that broke during the TLS handshake
+	TLS,     // one side refused the other, or did not go on in time
 	SEND,
 	RECEIVE,
 	TOO_LARGE, // more than Request::max_body_bytes

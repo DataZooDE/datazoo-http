@@ -175,6 +175,22 @@ struct Client {
 	std::unique_ptr<lib::ClientImpl> http;
 	SSL *session = nullptr;   // of the open connection, if it is a secure one
 	std::string distrust;     // why the certificate was not accepted
+	bool broke = false;       // the last handshake: the connection ended, rather than one side refusing the other
+
+	//! OpenSSL's info callback. httplib gives the reason only to callers that use its Result.
+	static void Handshake(const SSL *ssl, int where, int result) {
+		if (where != SSL_CB_CONNECT_EXIT || result > 0) {
+			return;
+		}
+		// not SSL_get_error: OpenSSL has not finished with the failure yet
+		const auto error = ERR_peek_last_error();
+		const bool waits = BIO_should_retry(SSL_get_rbio(ssl)) || BIO_should_retry(SSL_get_wbio(ssl));
+		bool broke = !waits && (error == 0 || ERR_GET_LIB(error) == ERR_LIB_SYS);
+#ifdef SSL_R_UNEXPECTED_EOF_WHILE_READING // OpenSSL 3; before it there is no error in the queue
+		broke = broke || (ERR_GET_LIB(error) == ERR_LIB_SSL && ERR_GET_REASON(error) == SSL_R_UNEXPECTED_EOF_WHILE_READING);
+#endif
+		static_cast<Client *>(SSL_CTX_get_app_data(SSL_get_SSL_CTX(ssl)))->broke = broke;
+	}
 
 	//! Is something there to read that belongs to no request?
 	bool Unasked() const {
@@ -383,6 +399,8 @@ std::shared_ptr<Client> HttplibTransport::Shared::MakeClient(const Origin &origi
 		}
 		// Closing says nothing and waits for nothing. An answer cut short is noticed by its own length.
 		SSL_CTX_set_quiet_shutdown(context, 1);
+		SSL_CTX_set_app_data(context, client.get());
+		SSL_CTX_set_info_callback(context, Client::Handshake);
 		if (client_cert) {
 			bool ok = SSL_CTX_use_certificate(context, client_cert.get()) == 1;
 			for (auto &c : client_chain) {
@@ -614,6 +632,7 @@ struct Work {
 	void Run() {
 		auto &http = *client->http;
 		client->distrust.clear();
+		client->broke = false;
 		message.response_handler = [this](const lib::Response &r) { return Begin(r); };
 		message.content_receiver = [this](const char *d, size_t n, size_t, size_t) { return Receive(d, n); };
 		if (to_send > 0) {
@@ -700,6 +719,11 @@ struct Work {
 				text = "the certificate is not for " + origin.host;
 				break;
 			case lib::Error::SSLConnection:
+				if (client->broke) {
+					failure = Failure::CONNECT;
+					text = "no secure connection to " + origin.host + ": the connection broke during the TLS handshake";
+					break;
+				}
 				failure = Failure::TLS;
 				text = "no secure connection to " + origin.host + ": " +
 				       (took >= config->connect_timeout ? "no answer in time" : "the TLS handshake failed");
