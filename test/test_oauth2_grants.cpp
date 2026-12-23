@@ -3,6 +3,12 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
+#include <mutex>
+#include <random>
+#include <set>
+#include <thread>
+
 using namespace datazoo::oauth2;
 using namespace script;
 using std::chrono::seconds;
@@ -427,4 +433,90 @@ TEST_CASE("a code is exchanged once", "[oauth2][code]") {
 	s.site.answers = {Tokens("access-1")};
 	ExchangeCode(s.Access(), s.provider, s.client, StartLogin(s.provider, s.client, "http://localhost:1/"), "the-code", s.canceller);
 	CHECK(s.site.bodies.back().find("code_verifier") == std::string::npos);
+}
+
+namespace {
+//! A strict site: a refresh token works once, and a second use ends the login.
+struct StrictSite : Transport {
+	std::mutex lock;
+	std::mt19937 random {7};
+	std::string live = "r0";
+	std::set<std::string> used;
+	int reused = 0, issued = 0;
+	struct Line : Connection {
+		StrictSite &site;
+		explicit Line(StrictSite &site) : site(site) {
+		}
+		Attempt Send(const Request &r, const HeaderList &, const Canceller &) override {
+			std::lock_guard<std::mutex> guard(site.lock);
+			const auto dice = site.random() % 10;
+			if (dice == 0) {
+				return Fail(Failure::CONNECT, Sent::NO);
+			}
+			if (dice == 1) {
+				return Answer(429, {{"retry-after", "0"}});
+			}
+			const auto at = r.body.find("refresh_token=r") + 14;
+			const auto token = r.body.substr(at, r.body.find('&', at) - at);
+			if (!site.used.insert(token).second || token != site.live) {
+				site.reused++;
+				return Refused("invalid_grant");
+			}
+			site.live = "r" + std::to_string(++site.issued);
+			return Tokens("a" + std::to_string(site.issued), site.live);
+		}
+	};
+	std::unique_ptr<Connection> Open(const Origin &) override {
+		return std::unique_ptr<Connection>(new Line(*this));
+	}
+	std::string Identity(const Origin &) const override {
+		return "";
+	}
+};
+} // namespace
+
+TEST_CASE("many threads never use a refresh token twice", "[oauth2][refresh][threads]") {
+	StrictSite site;
+	ConnectionPool pool;
+	SharedGovernor governor;
+	TokenStore store;
+	Provider provider;
+	provider.token_url = "https://auth.example.com/token";
+	Client client;
+	client.id = "app";
+	TokenAccess access {{site, pool, governor, Clock::System()}};
+	access.policy.first_delay = milliseconds(1);
+	access.policy.max_retries = 50;
+	std::mutex secret_lock;
+	std::string secret = "r0";
+	std::atomic<int> failed {0};
+	std::vector<std::thread> threads;
+	for (int i = 0; i < 8; i++) {
+		threads.emplace_back([&] {
+			RefreshGrant grant(
+			    access, provider, client, store, "login",
+			    [&] {
+				    std::lock_guard<std::mutex> guard(secret_lock);
+				    return secret;
+			    },
+			    [&](const std::string &t) {
+				    std::lock_guard<std::mutex> guard(secret_lock);
+				    secret = t;
+			    });
+			std::string token;
+			for (int k = 0; k < 10; k++) {
+				try {
+					token = store.AccessToken("login", token, Canceller(), grant);
+				} catch (LoginError &) {
+					failed++;
+				}
+			}
+		});
+	}
+	for (auto &t : threads) {
+		t.join();
+	}
+	CHECK(failed == 0);
+	CHECK(site.reused == 0);
+	CHECK(site.issued >= 10);
 }

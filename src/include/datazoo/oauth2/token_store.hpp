@@ -22,7 +22,8 @@ public:
 	};
 	//! `refresh_token`: the newest one the store knows, or empty. Throws LoginError.
 	virtual Result Fetch(const std::string &refresh_token, const http::Canceller &canceller) = 0;
-	//! A new refresh token is in the store and should be kept where the login came from. On the thread that fetched it; must not throw.
+	//! A new refresh token is in the store and should be kept where the login came from. On the thread that fetched it, before the next
+	//! fetch of this login starts; must not throw.
 	virtual void Rotated(const std::string &refresh_token) {
 		(void)refresh_token;
 	}

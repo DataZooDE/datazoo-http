@@ -114,25 +114,30 @@ std::string TokenStore::AccessToken(const std::string &identity, const std::stri
 			continue;
 		}
 
-		//! Ends the fetch if it is still the current one. A login, a Forget or a fork may have come in between.
-		auto end = [&](const std::function<void(Entry &)> &with) {
+		//! False if the fetch is not the current one any more: a login, a Forget or a fork came in between.
+		auto current = [&](const std::function<void(Entry &)> &with) {
 			Guard guard(lock);
 			auto it = logins.find(identity);
 			if (it == logins.end() || it->second.fetch != mine) {
 				return false;
 			}
-			it->second.fetch = 0;
-			if (with) {
-				with(it->second);
-			}
+			with(it->second);
 			return true;
 		};
-		Grant::Result result;
+		const auto finish = [](Entry &entry) { entry.fetch = 0; };
 		try {
-			result = grant.Fetch(refresh_token, canceller);
+			const auto result = grant.Fetch(refresh_token, canceller);
+			if (current([&](Entry &entry) { Put(entry, result.tokens); })) {
+				if (result.rotated) { // before the next fetch can start, so that the product gets them in their order
+					grant.Rotated(result.tokens.refresh_token);
+				}
+				current(finish);
+				return result.tokens.access_token;
+			}
 		} catch (LoginError &e) {
 			const bool own = e.problem == LoginProblem::CANCELLED || e.problem == LoginProblem::DEADLINE; // concerns this caller only
-			const bool current = end([&](Entry &entry) {
+			const bool still = current([&](Entry &entry) {
+				entry.fetch = 0;
 				if (!own) {
 					entry.failed = mine;
 					entry.problem = e.problem;
@@ -140,19 +145,12 @@ std::string TokenStore::AccessToken(const std::string &identity, const std::stri
 					entry.error = e.error;
 				}
 			});
-			if (current || own) {
+			if (still || own) {
 				throw;
 			}
-			continue;
 		} catch (...) {
-			end(nullptr);
+			current(finish);
 			throw;
-		}
-		if (end([&](Entry &entry) { Put(entry, result.tokens); })) {
-			if (result.rotated) {
-				grant.Rotated(result.tokens.refresh_token);
-			}
-			return result.tokens.access_token;
 		}
 	}
 }

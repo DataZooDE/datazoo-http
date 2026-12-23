@@ -6,6 +6,11 @@
 #include <atomic>
 #include <thread>
 
+#ifndef _WIN32
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
 using namespace datazoo::oauth2;
 using script::FakeClock;
 using std::chrono::milliseconds;
@@ -26,6 +31,7 @@ struct Counting : Grant {
 	std::atomic<int> fetched {0};
 	int64_t expires_in = 3600;
 	std::function<void(int number)> behave;
+	std::function<void()> while_keeping;
 	std::vector<std::string> refresh_tokens, rotated;
 	Result Fetch(const std::string &refresh_token, const Canceller_ &) override {
 		const int n = ++fetched;
@@ -39,6 +45,9 @@ struct Counting : Grant {
 		return r;
 	}
 	void Rotated(const std::string &refresh_token) override {
+		if (while_keeping) {
+			while_keeping();
+		}
 		rotated.push_back(refresh_token);
 	}
 };
@@ -247,6 +256,26 @@ TEST_CASE("a login during a refresh wins", "[oauth2][store]") {
 	CHECK(grant.refresh_tokens.back() == "r-new");
 }
 
+TEST_CASE("new refresh tokens are kept in their order", "[oauth2][store][threads]") {
+	TokenStore store;
+	Counting grant;
+	store.Seed("a", Tokens("t0", 3600, "r0"));
+	std::thread next;
+	std::atomic<bool> first {true};
+	grant.while_keeping = [&] { // the first one is slow to write it down ...
+		if (!first.exchange(false)) {
+			return;
+		}
+		CHECK(store.AccessToken("a", "t0", kGoOn, grant) == "t1"); // others can use the new token already
+		next = std::thread([&] { store.AccessToken("a", "t1", kGoOn, grant); });
+		std::this_thread::sleep_for(milliseconds(50));
+		CHECK(grant.fetched == 1); // ... and the next refresh waits
+	};
+	store.AccessToken("a", "t0", kGoOn, grant);
+	next.join();
+	CHECK(grant.rotated == std::vector<std::string> {"r1", "r2"});
+}
+
 TEST_CASE("the store is bounded; the login used longest ago goes first", "[oauth2][store]") {
 	FakeClock clock;
 	TokenStore store(3, clock);
@@ -320,3 +349,31 @@ TEST_CASE("after a fork the child has the tokens and does not wait for its paren
 	};
 	store.AccessToken("b", "", kGoOn, grant);
 }
+
+#ifndef _WIN32
+TEST_CASE("a real child process fetches for itself while its parent is fetching", "[oauth2][store][fork]") {
+	TokenStore store;
+	Counting grant;
+	std::atomic<bool> release {false};
+	grant.behave = [&](int) { WaitUntil([&] { return release.load(); }); };
+	std::thread fetching([&] { store.AccessToken("a", "", kGoOn, grant); });
+	WaitUntil([&] { return grant.fetched == 1; });
+	const auto child = fork();
+	if (child == 0) {
+		Canceller_ c;
+		c.deadline = std::chrono::steady_clock::now() + seconds(5);
+		Counting own;
+		int code = 1;
+		try {
+			code = store.AccessToken("a", "", c, own) == "t1" && own.fetched == 1 ? 0 : 2;
+		} catch (...) {
+		}
+		_exit(code);
+	}
+	int status = -1;
+	CHECK(waitpid(child, &status, 0) == child);
+	CHECK(status == 0);
+	release = true;
+	fetching.join();
+}
+#endif
