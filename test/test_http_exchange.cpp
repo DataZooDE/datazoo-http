@@ -387,3 +387,14 @@ TEST_CASE("an attempt on a connection that was closed while idle is reported too
 	CHECK(o.attempts == 1);
 	CHECK(seen == 3);
 }
+
+TEST_CASE("the outcome names the permit of the last attempt, for Governor::Slow", "[http][exchange][governor]") {
+	World w({Answer(429), Answer(200)});
+	w.governor.governor.AddScan(8);
+	const auto permit = w.Run().permit;
+	Governor::Permit now;
+	int64_t wait = 0;
+	REQUIRE(w.governor.governor.TryAcquire(1000000000, now, wait));
+	CHECK(now.epoch > 0); // the 429
+	CHECK(permit.epoch == now.epoch);
+}

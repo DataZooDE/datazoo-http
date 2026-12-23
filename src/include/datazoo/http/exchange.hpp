@@ -34,6 +34,7 @@ struct Policy {
 struct Outcome {
 	Attempt attempt; // the last one
 	int attempts = 0;
+	Governor::Permit permit; // of the last attempt, for Governor::Slow
 };
 
 class Clock {
@@ -86,6 +87,7 @@ private:
 	bool have_authorization = false;
 	bool renewed = false;
 	int attempts = 0;
+	Governor::Permit last_permit;
 	bool finished = false;
 	TimePoint not_before = TimePoint::min();
 	Attempt last;

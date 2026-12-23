@@ -227,6 +227,7 @@ Exchange::Step Exchange::Advance() {
 		return WaitFor(milliseconds(wait_ms));
 	}
 	Held held(parts.governor, permit, parts.clock);
+	last_permit = permit;
 
 	// Anything but a read gets a connection of its own: on a used one, "closed while idle" and "closed after it acted" look
 	// the same.
@@ -301,6 +302,7 @@ Outcome Exchange::Take() {
 	Outcome out;
 	out.attempt = std::move(last);
 	out.attempts = attempts;
+	out.permit = last_permit;
 	return out;
 }
 
