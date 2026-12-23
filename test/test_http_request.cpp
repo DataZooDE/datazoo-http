@@ -65,6 +65,15 @@ TEST_CASE("a request that would become two is refused", "[http][request]") {
 		INFO(h.first);
 		CHECK_THROWS_AS(ValidateRequest(r), std::invalid_argument);
 	}
+	for (auto host : {"a b", "a\r\nX: y", "a/b", "u@a"}) {
+		auto r = good;
+		r.host = host;
+		INFO(host);
+		CHECK_THROWS_AS(ValidateRequest(r), std::invalid_argument);
+	}
+	auto elsewhere = good;
+	elsewhere.host = "[::1]:81";
+	CHECK_NOTHROW(ValidateRequest(elsewhere));
 	auto text = good;
 	text.headers = {{"X-Name", "K\xc3\xbchlung\tok"}};
 	CHECK_NOTHROW(ValidateRequest(text));

@@ -36,6 +36,42 @@ TEST_CASE("a request goes out as it is and the answer comes back", "[http][trans
 	CHECK(!a.sink_touched);
 }
 
+TEST_CASE("the names of the headers are also kept as the site spelled them", "[http][transport]") {
+	Site s(Options(), [](Peer &p) {
+		Asked asked;
+		const auto zipped = Gzip("hello");
+		while (p.Next(asked)) {
+			const bool gzip = Contains(asked.line, "/gzip");
+			p.Answer(200, std::string("X-One: 1\r\nset-cookie: a=b\r\nSet-Cookie: c=d\r\nETag: e\r\n") + (gzip ? "Content-Encoding: gzip\r\n" : ""),
+			         gzip ? zipped : "hello");
+		}
+	});
+	for (auto target : {"/", "/gzip"}) {
+		const auto r = Once(Config(), Get(s, target)).response;
+		CHECK(r.body == "hello");
+		REQUIRE(r.names.size() == r.headers.size());
+		CHECK(std::vector<std::string>(r.names.begin(), r.names.begin() + 4) ==
+		      std::vector<std::string> {"X-One", "set-cookie", "Set-Cookie", "ETag"});
+		CHECK(r.headers[2] == std::make_pair(std::string("set-cookie"), std::string("c=d")));
+	}
+}
+
+TEST_CASE("another name in the Host header changes nothing else", "[http][transport]") {
+	Asked asked;
+	const bool tls = GENERATE(false, true);
+	Site s(tls ? Tls() : Options(), [&](Peer &p) {
+		p.Next(asked);
+		p.Answer(200, "", "hello");
+	});
+	auto r = Get(s);
+	r.host = "other.example:81";
+	const auto a = Once(Config(), r);
+	INFO(a.error);
+	CHECK(a.response.body == "hello"); // it still connects to localhost and checks its certificate
+	CHECK(asked.Has("Host: other.example:81"));
+	CHECK(!asked.Mentions("localhost"));
+}
+
 TEST_CASE("every method and status is only passed on", "[http][transport]") {
 	std::vector<Asked> all(1);
 	Site s(Options(), [&](Peer &p) {

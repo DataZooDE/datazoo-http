@@ -124,6 +124,9 @@ void ValidateRequest(const Request &r) {
 	    })) {
 		throw std::invalid_argument("the path of the request is empty or contains spaces or control characters");
 	}
+	if (r.host.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-._:[]") != std::string::npos) {
+		throw std::invalid_argument("the Host header contains a character that is not allowed");
+	}
 	if (!IsHeaderValue(r.content_type)) {
 		throw std::invalid_argument("the content type contains control characters");
 	}

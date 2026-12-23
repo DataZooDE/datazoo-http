@@ -50,6 +50,8 @@ struct Request {
 	std::string method = "GET";
 	Origin origin;
 	std::string target = "/"; // sent byte for byte
+	//! For the Host header, if it is not to be the origin's. Everything else goes by `origin`: the connection, the certificate, the login.
+	std::string host;
 	HeaderList headers;
 	std::string body;
 	std::string content_type;
@@ -77,6 +79,7 @@ struct Response {
 	int status = 0;
 	HeaderList headers; // names in lower case, in the order they came
 	std::string body;
+	std::vector<std::string> names; // of the headers, as the site spelled them
 
 	//! All values of a header, joined with ", ". Empty if there is none.
 	std::string Header(const std::string &name) const;

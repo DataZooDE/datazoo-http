@@ -531,6 +531,7 @@ struct Work {
 				continue;
 			}
 			out.headers.emplace_back(std::move(name), h.second);
+			out.names.push_back(h.first);
 		}
 		std::lock_guard<std::mutex> guard(flight->lock);
 		flight->answered = true;
@@ -817,6 +818,9 @@ private:
 	void Fill(lib::Request &m, const Request &request, const HeaderList &extra_headers, Work &work) const {
 		m.method = request.method;
 		m.path = request.target;
+		if (!request.host.empty()) {
+			m.headers.emplace("Host", request.host);
+		}
 		bool agent = false, accept = false, range = false, type = false;
 		for (auto list : {&request.headers, &extra_headers}) {
 			for (auto &h : *list) {
