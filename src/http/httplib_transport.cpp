@@ -34,6 +34,7 @@ constexpr milliseconds kLongTry {4000}; // for an address that is not the last o
 constexpr size_t kMostAddresses = 8;
 constexpr size_t kBlock = 65536;
 constexpr size_t kMostReserved = size_t(64) << 20; // on the word of a site
+constexpr size_t kRoomOfCaller = size_t(128) << 10; // a body from this size on is allocated by the caller's thread
 constexpr const char *kOwnRequest = "x-datazoo-own"; // tells our request from the CONNECT to a proxy; never sent
 
 template <class T, void (*FREE)(T *)>
@@ -211,6 +212,8 @@ struct Client {
 struct Flight {
 	std::mutex lock;
 	std::condition_variable changed;
+	size_t wanted_room = 0; // by the worker
+	std::string room;
 	// under the lock
 	SocketCopy socket;
 	bool stop = false;
@@ -238,6 +241,29 @@ struct Flight {
 	void Acknowledge() {
 		std::lock_guard<std::mutex> guard(lock);
 		socket.Acknowledge();
+	}
+	//! An empty string with room for `size` bytes, allocated by the caller's thread. glibc keeps freed memory for the thread that
+	//! allocated it, and the worker ends with the request: large bodies would add up in arenas that nobody uses.
+	std::string Room(size_t size) {
+		std::unique_lock<std::mutex> guard(lock);
+		wanted_room = size;
+		changed.notify_all();
+		while (wanted_room && !stop && !abandoned) {
+			changed.wait_for(guard, kAsk);
+		}
+		wanted_room = 0;
+		return std::move(room);
+	}
+	void MakeRoom() {
+		if (!wanted_room) {
+			return;
+		}
+		try {
+			room.reserve(wanted_room);
+		} catch (const std::bad_alloc &) { // then the worker tries, and reports it
+		}
+		wanted_room = 0;
+		changed.notify_all();
 	}
 	//! Runs the caller's code, unless the caller has gone or wants to go. False if it did not run or has thrown.
 	template <class F>
@@ -597,7 +623,11 @@ struct Work {
 			}
 			if (message.method != "HEAD" && !(has_sink && r.status < 300)) {
 				// growing piece by piece ends at up to twice the size, for as long as the body lives
-				body.reserve(std::min<size_t>(size, kMostReserved));
+				const auto room = std::min<size_t>(size, kMostReserved);
+				if (room >= kRoomOfCaller) {
+					body = flight->Room(room);
+				}
+				body.reserve(room);
 			}
 		}
 		return true;
@@ -925,6 +955,7 @@ private:
 			if (flight.done || flight.repeated) {
 				break;
 			}
+			flight.MakeRoom();
 			if (stopping) {
 				flight.socket.Shutdown(); // each time: a socket that is only about to connect is not impressed yet
 				if (!flight.busy && steady_clock::now() >= leave) {
