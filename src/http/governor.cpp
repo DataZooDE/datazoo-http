@@ -126,5 +126,17 @@ void Governor::Release(const Permit &permit, Outcome outcome, int64_t now, int64
 	}
 }
 
+SharedGovernor &Governors::Of(const Origin &origin, const std::string &login) {
+	std::lock_guard<std::mutex> guard(lock);
+	auto &governor = governors[{origin.Base(), login}];
+	if (!governor) {
+		governor.reset(new SharedGovernor());
+		if (streams) {
+			governor->governor.AddScan(streams);
+		}
+	}
+	return *governor;
+}
+
 } // namespace http
 } // namespace datazoo

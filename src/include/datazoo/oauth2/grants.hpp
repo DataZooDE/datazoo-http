@@ -9,7 +9,7 @@ namespace oauth2 {
 
 //! How token requests go out.
 struct TokenAccess {
-	http::ExchangeParts parts;          // with the governor of the token endpoint's origin, which may not be the API's
+	http::ExchangeParts parts;          // with the governor of this login on the token endpoint's origin, see Governors
 	http::Redactor *redactor = nullptr; // learns every secret before it is sent and every token that comes back
 	std::chrono::milliseconds timeout {60000}; // for one request. A single-use one gets it all, even if the caller has less time left
 	http::Policy policy;                // retries, delays, observe. An observer sees the request with its secrets

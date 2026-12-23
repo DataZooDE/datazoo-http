@@ -1,9 +1,15 @@
 #pragma once
-// How many requests one site gets at a time.
+// How many requests one login on one site gets at a time.
 // Times are milliseconds of any monotonic clock. Not synchronised: the caller holds its lock.
+#include "datazoo/http/request.hpp"
+
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <set>
+#include <string>
+#include <utility>
 
 namespace datazoo {
 namespace http {
@@ -60,10 +66,26 @@ private:
 	int64_t not_before = INT64_MIN;
 };
 
-//! One per site and process, shared by all requests to it.
+//! Shared by all requests of one login to one site; see Governors.
 struct SharedGovernor {
 	std::mutex lock;
 	Governor governor;
+};
+
+//! The governors of a process. Thread-safe. A quota belongs to a login, so a login that is told to wait holds up no other one.
+class Governors {
+public:
+	//! `streams`: announced for every governor (Governor::AddScan); 0: each scan announces its own.
+	explicit Governors(uint32_t streams = 0) : streams(streams) {
+	}
+	//! `login`: Authenticator::Identity of whom the request is for. That includes the requests for its tokens; empty is for requests that
+	//! are for nobody in particular. The governor stays: a pause outlives the query that ran into it.
+	SharedGovernor &Of(const Origin &origin, const std::string &login);
+
+private:
+	const uint32_t streams;
+	std::mutex lock;
+	std::map<std::pair<std::string, std::string>, std::unique_ptr<SharedGovernor>> governors;
 };
 
 } // namespace http

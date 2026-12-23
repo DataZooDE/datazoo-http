@@ -484,3 +484,27 @@ TEST_CASE("a throttled scan gets its streams back by time as well, one a minute"
 	CHECK(Fill(g, 62000).empty());
 	CHECK(Fill(g, 121000).size() == 1);
 }
+
+TEST_CASE("each login on a site has a governor of its own", "[governor]") {
+	Governors governors(8);
+	const auto site = ParseUrl("https://site.example/a").origin;
+	auto &one = governors.Of(site, "login one");
+	CHECK(&governors.Of(ParseUrl("https://site.example/b").origin, "login one") == &one);
+	CHECK(one.governor.Limit() == 8); // announced by the first caller already
+	auto &two = governors.Of(site, "login two");
+	CHECK(&governors.Of(ParseUrl("https://other.example/").origin, "login one") != &one);
+
+	Governor::Permit permit;
+	int64_t wait = 0;
+	REQUIRE(one.governor.TryAcquire(0, permit, wait));
+	one.governor.Release(permit, Outcome::THROTTLED, 0, 15000);
+	CHECK_FALSE(one.governor.TryAcquire(1, permit, wait));
+	CHECK(two.governor.TryAcquire(1, permit, wait)); // its quota is another one
+}
+
+TEST_CASE("a login's name cannot be taken for part of a site", "[governor]") {
+	Governors governors;
+	Origin site {"https", "a", 443}, with_port {"https", "a", 1};
+	CHECK(&governors.Of(site, ":1") != &governors.Of(with_port, ""));
+	CHECK(governors.Of(site, "").governor.Limit() == 1);
+}
