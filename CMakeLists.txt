@@ -81,6 +81,12 @@ set(DATAZOO_HTTP_DUCKDB_SOURCES
 )
 
 if(DATAZOO_OAUTH2_HAS_PARENT)
+    # The client of before datazoo::http (erpl_web::HttpClient, OAuth2FlowV2, ...). A consumer that has moved leaves it out; a
+    # second httplib and a second TLS client then no longer end up in its binary.
+    option(DATAZOO_OAUTH2_OLD_CLIENT "Compile the old HTTP client into datazoo_oauth2" ON)
+    if(NOT DATAZOO_OAUTH2_OLD_CLIENT)
+        set(DATAZOO_OAUTH2_DUCKDB_SOURCES)
+    endif()
     add_library(datazoo_oauth2 STATIC
         ${DATAZOO_OAUTH2_PURE_SOURCES}
         ${DATAZOO_OAUTH2_DUCKDB_SOURCES}
