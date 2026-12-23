@@ -96,7 +96,7 @@ std::string TokenStore::AccessToken(const std::string &identity, const std::stri
 				return entry.tokens.access_token;
 			}
 			if (entry.failed && (entry.failed == waited_for || clock.Now() - entry.failed_at < reuse.failure)) {
-				throw LoginError(entry.problem, entry.text, entry.error);
+				throw LoginError(entry.problem, entry.text, entry.error, entry.status);
 			}
 			if (entry.fetch) {
 				waited_for = entry.fetch;
@@ -146,6 +146,7 @@ std::string TokenStore::AccessToken(const std::string &identity, const std::stri
 					entry.problem = e.problem;
 					entry.text = e.what();
 					entry.error = e.error;
+					entry.status = e.status;
 				}
 			});
 			if (still || own) {

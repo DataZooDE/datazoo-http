@@ -69,6 +69,7 @@ private:
 		LoginProblem problem = LoginProblem::UNAVAILABLE;
 		std::string text;
 		OAuthError error;
+		int status = 0;
 	};
 	using Guard = std::lock_guard<std::mutex>;
 	void ForgetParent();

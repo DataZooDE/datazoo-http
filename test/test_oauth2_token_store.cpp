@@ -222,7 +222,7 @@ TEST_CASE("a failed login can be remembered for a while", "[oauth2][store]") {
 	reuse.failure = seconds(30);
 	grant.behave = [](int n) {
 		if (n <= 2) {
-			throw LoginError(LoginProblem::REFUSED, "no " + std::to_string(n));
+			throw LoginError(LoginProblem::REFUSED, "no " + std::to_string(n), OAuthError(), 400 + n);
 		}
 	};
 	auto failure = [&](const std::string &identity) {
@@ -230,6 +230,7 @@ TEST_CASE("a failed login can be remembered for a while", "[oauth2][store]") {
 			return store.AccessToken(identity, "", kGoOn, grant, reuse);
 		} catch (LoginError &e) {
 			CHECK(e.problem == LoginProblem::REFUSED);
+			CHECK("no " + std::to_string(e.status - 400) == e.what());
 			return std::string(e.what());
 		}
 	};
