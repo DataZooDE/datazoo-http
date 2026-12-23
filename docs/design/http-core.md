@@ -1,6 +1,6 @@
 # Design: the shared HTTP core
 
-Status: for review. Nothing is built on it yet. Numbers come from two spikes on Linux on a busy machine.
+Status: accepted 2026-12-23, with httplib as transport. Numbers come from two spikes on Linux on a busy machine.
 
 ## Why
 
@@ -99,8 +99,9 @@ sessions. Signed URLs are sent byte for byte.
 `PagedScan` has three parts: the source above, a `Page` (done flag, error, waiter) and a `Fetcher` that completes pages. The scan
 code sees only pages, so the fetcher can be replaced without touching a product.
 
-- **DuckDB 2.0:** the fetcher is a `TaskExecutor(context, ASYNC)` of our own. If the next page is not there, the scan stores its
-  `interrupt_state` in the page and returns BLOCKED without tasks; the request wakes it when it is done.
+- **DuckDB 2.0:** as in Quack's `QuackFetcher`. Requests go to DuckDB's `ManagedAsyncTaskQueue`, which runs them on the async pool and
+  bounds memory. If the next page is not there, the scan stores its `interrupt_state` in the page and returns BLOCKED without
+  tasks; the request wakes it when it is done. (The spike used a bare `TaskExecutor`, which the queue wraps.)
 - **Not one `AsyncResult` task per page**, the obvious way: it was no faster than waiting synchronously, and dropping a result
   hung for the rest of the request (4.7 s against 3 ms).
 - **DuckDB 1.5.6:** no async pool and no way to park. The same source is read ahead on the regular workers, and the scan thread
@@ -116,8 +117,9 @@ Pages ahead count against `memory_limit`; under pressure a scan falls back to on
 
 Lifetime, each rule from a failure seen in the spike or in DuckDB's source:
 
-- Global state owns the executor and the stop flag; its destructor sets the flag, then cancels and drains. Local state holds only
-  shared pages: it can be destroyed on the request's own thread, where an executor would wait for itself.
+- Global state owns the queue and the stop flag; its destructor sets the flag, then closes the queue, which waits for the tasks
+  that are left. They see the flag and return at once. Local state holds only
+  shared pages: it can be destroyed on the request's own thread, where the queue would wait for itself.
 - "Done?" and "store the waiter" happen under one lock; the waiter is called after the lock is released.
 - Tasks never touch local state or the output chunk.
 
@@ -125,9 +127,9 @@ Limits to know:
 
 - The pool adds threads but does not isolate waits: idle regular threads take async tasks too.
 - A `LIMIT` satisfied elsewhere in the plan still waits for the request in flight. DuckDB gives no signal for it.
-- `TaskExecutor` and BLOCKED without tasks are internal DuckDB API. They are used in one file, with a test per DuckDB line.
+- `ManagedAsyncTaskQueue` and BLOCKED without tasks are internal DuckDB API. They are used in one file, with a test per DuckDB line.
 
-Rejected for now: a curl_multi thread of our own as fetcher. It isolates waits completely (476 to 501 ms above), but is more code with
+Rejected for now: an I/O thread of our own as fetcher. It isolates waits completely (476 to 501 ms above), but is more code with
 a lifetime of its own. It fits behind `Fetcher` if measurements on real scans ask for it.
 
 ## datazoo_oauth2
@@ -148,22 +150,29 @@ a lifetime of its own. It fits behind `Fetcher` if measurements on real scans as
 
 ## Transport
 
-Proposed: libcurl over HTTP/1.1, driven by its multi interface on the calling thread. Measured in the transport spike (Linux,
-busy machine):
+DuckDB's bundled httplib with OpenSSL, driven directly. Stock extensions do the same: DuckLake's REST client, and Quack's client for
+pinned certificates.
 
-- Speed is not a reason. CPU per MB, throughput and memory are the same as httplib's; HTTP/2 costs 1.4 to 1.9 times the CPU
-  without a gain at API latencies, so it stays off.
-- Cancelling is. httplib as used today needs a thread per request, waits out the connect time-out (4.7 s) and the resolver
-  (19.7 s), and can raise SIGPIPE, which ends a host process that does not ignore it. curl stops within 10 ms without a thread.
-- Closing a pooled connection whose path is gone took httplib up to its read time-out (60 s in the test), curl 0 ms.
-- Cost: about 410 KiB per extension, one more library to keep patched.
+Not chosen:
 
-Conditions before anything is migrated: build, mTLS, proxy and trust store pass on macOS and Windows in CI. Otherwise httplib
-0.53.1 is shipped with the library, with the five fixes the spike lists.
+- **DuckDB's `HTTPUtil`** (Quack's other client): no PATCH, needs httpfs loaded, and nothing found to cancel a wait for a connection.
+- **libcurl:** equally fast (CPU, memory, throughput). It cancels and closes better without help, but is one more dependency that
+  the stock extensions do not need for this. It would fit behind `Transport` if the fixes below do not hold.
 
-Rules either way: one parsed CA store shared by all connections (7 of about 9 ms CPU of a new connection is parsing it); our own
-search for the system CA file on Linux; pooled connections carry the process id and are never used after a fork; a CI check
-that no `curl_*` or `SSL_*` symbol is exported.
+httplib needs five fixes, each with a red test on real sockets first:
+
+1. **Same httplib on both lines.** 0.27 in DuckDB 1.5.6 sorts and re-encodes query strings, which breaks signed URLs. There the
+   library ships 0.53.1 in its own namespace. On 2.0.1 the bundled 0.53.1 is used, with `set_path_encode(false)`.
+2. **Cancel by `shutdown` of the socket**, not `Client::stop()`, which waits for a lock held during connect and TLS (4.7 s). The
+   socket belongs to the attempt; a descriptor that was closed and reused must never be shut down.
+3. **SIGPIPE** is held back in the thread that sends, for every request. Otherwise a reset connection can end the host process.
+4. **Closing** shuts the socket down first, so it does not wait for a peer that is gone (up to 60 s).
+5. **Name lookups** run in a thread that may be left behind, and the address is passed to httplib (19.7 s otherwise). The number
+   of such threads is limited. Untested so far.
+
+Rules: our own search for the system CA file on Linux; connections carry the process id and are never used after a fork; a CI check that
+no `SSL_*` or httplib symbol is exported. About 7 of 9 ms CPU of a new connection is parsing the CA file, so the parsed store is
+shared if httplib allows it.
 
     struct Transport {
         virtual std::unique_ptr<Connection> Open(const Endpoint &, const TlsConfig &, const ProxyConfig &) = 0;
@@ -194,7 +203,7 @@ A token bucket, a generic REST-to-table mapper, WebSockets, a general response c
 
 ## To prove while building
 
-- Windows and macOS: loading, async scan, curl build, mTLS, proxy, trust store (CI smoke test before any migration).
+- Windows and macOS: loading, async scan, SIGPIPE, mTLS, proxy, trust store (CI smoke test before any migration).
 - Cancelling within 50 ms in DNS, connect, TLS, headers and body with real sockets, not simulated waits.
 - Scans under ASan, UBSan and TSan, with random interrupts and dropped results.
 - Memory of a scan stays bounded when pages arrive faster than they are used.
