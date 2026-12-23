@@ -94,7 +94,7 @@ public:
 	}
 	//! Acknowledges now what has arrived. Without it, a peer that sends small pieces and collects them (Nagle's algorithm, the
 	//! default of a socket) waits 40 ms before the next one: Linux delays acknowledgements on a connection in use. The system
-	//! forgets the wish soon, so it is repeated for every piece.
+	//! forgets the wish soon, so it is repeated.
 	void Acknowledge() {
 #ifdef __linux__
 		lib::set_socket_opt(copy, IPPROTO_TCP, TCP_QUICKACK, 1);
@@ -607,7 +607,9 @@ struct Work {
 	}
 	bool Receive(const char *data, size_t size) {
 		last_progress = steady_clock::now();
-		flight->Acknowledge();
+		if (size < CPPHTTPLIB_RECV_BUFSIZ) { // else more is on its way: bulk data does not pay for a call per block
+			flight->Acknowledge();
+		}
 		if (!gunzip) {
 			return Keep(data, size);
 		}
