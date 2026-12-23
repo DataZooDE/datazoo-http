@@ -64,6 +64,11 @@ TEST_CASE("the client may prove itself in a header, not at all, or with an asser
 	CHECK(r.authorization == "Basic bXklMjBhcHA6cCUyQnNzJTJGdyUzQXJk"); // my%20app:p%2Bss%2Fw%3Ard
 	CHECK(std::count(r.secrets.begin(), r.secrets.end(), "bXklMjBhcHA6cCUyQnNzJTJGdyUzQXJk") == 1);
 
+	site.basic_percent_encoded = false; // for a site that compares the bytes as they come
+	r = MakeTokenRequest(site, Confidential(), kRefresh);
+	CHECK(r.authorization == "Basic bXkgYXBwOnArc3MvdzpyZA=="); // my app:p+ss/w:rd
+	CHECK(std::count(r.secrets.begin(), r.secrets.end(), "bXkgYXBwOnArc3MvdzpyZA==") == 1);
+
 	const auto only_id = "grant_type=refresh_token&refresh_token=r%26t%3D1&client_id=my%20app";
 	auto pub = Confidential();
 	pub.secret.clear();

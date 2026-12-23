@@ -93,7 +93,9 @@ TokenRequest MakeTokenRequest(const Provider &provider, const Client &client, co
 		params.emplace_back("client_assertion", client.assertion());
 		out.secrets.push_back(params.back().second);
 	} else if (provider.client_authentication == ClientAuthentication::BASIC && !client.secret.empty()) {
-		const auto pair = http::Base64Encode(http::PercentEncode(client.id) + ":" + http::PercentEncode(client.secret));
+		const bool encode = provider.basic_percent_encoded;
+		const auto pair = http::Base64Encode((encode ? http::PercentEncode(client.id) : client.id) + ":" +
+		                                     (encode ? http::PercentEncode(client.secret) : client.secret));
 		out.authorization = "Basic " + pair;
 		out.secrets.push_back(pair);
 	} else {

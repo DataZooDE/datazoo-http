@@ -23,6 +23,8 @@ struct Provider {
 	std::string authorization_url;
 	std::string token_url; // https, or http on a loopback address
 	ClientAuthentication client_authentication = ClientAuthentication::BODY;
+	//! BASIC: percent-encode the client's id and secret first, as RFC 6749 2.3.1 says. False for a site that takes them as they are.
+	bool basic_percent_encoded = true;
 	TokenRequestFormat format = TokenRequestFormat::FORM;
 	bool pkce = true;
 	Params authorization_params; // more parameters of the authorization URL: audience, prompt, ...
