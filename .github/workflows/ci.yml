@@ -77,8 +77,8 @@ jobs:
           triplet="${VCPKG_TARGET_TRIPLET:-}"
           args=""
           [ -n "$triplet" ] && args="--triplet $triplet"
-          "$VCPKG_ROOT/vcpkg" install openssl catch2 $args \
-            || "$VCPKG_ROOT/vcpkg.exe" install openssl catch2 $args
+          "$VCPKG_ROOT/vcpkg" install openssl zlib catch2 $args \
+            || "$VCPKG_ROOT/vcpkg.exe" install openssl zlib catch2 $args
 
       - name: Configure
         run: >
