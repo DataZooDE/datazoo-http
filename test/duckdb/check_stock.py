@@ -66,7 +66,7 @@ def beside(repeat=5):
     for name, scan, settings in [("alone", None, {}), ("beside a scan", "latency=50, ranges=4, rows=1000000", {})] + (
         [("beside a scan, async_threads=0", "latency=50, ranges=4, rows=1000000", {"async_threads": 0})] if v2 else []
     ):
-        took = []
+        took, requests = [], []
         for _ in range(repeat):
             con = connect(2, **settings)
             con.execute("CREATE TABLE numbers AS SELECT i::DOUBLE i FROM range(3000000) t(i)")
@@ -82,13 +82,16 @@ def beside(repeat=5):
                 thread = threading.Thread(target=read)
                 thread.start()
                 time.sleep(0.2)
+            sent = con.execute("SELECT requests FROM site_stats('beside')").fetchone()[0]
             start = time.perf_counter()
             con.execute(cpu).fetchall()
             took.append((time.perf_counter() - start) * 1000)
+            sent = con.execute("SELECT requests FROM site_stats('beside')").fetchone()[0] - sent
+            requests.append(round(sent * 1000 / took[-1]))
             if thread:
                 other.interrupt()
                 thread.join()
-        print(f"computation {name:32} {spread(took)}")
+        print(f"computation {name:32} {spread(took)}, {statistics.median(requests)} requests/s")
 
 
 def throughput(repeat=5):

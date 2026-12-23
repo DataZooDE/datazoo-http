@@ -157,6 +157,10 @@ Limits to know:
 
 - The pool adds threads but does not isolate waits: idle regular threads take async tasks too.
 - A `LIMIT` satisfied elsewhere in the plan still waits for the request in flight. DuckDB gives no signal for it.
+- A range moves on only while a scan thread reads it, so at most `threads` ranges with several pages advance at a time, however many
+  `streams` there are (8 ranges of 5 pages on 2 threads: 892 ms instead of the possible 275). Ranges of one page do not have this
+  limit. Where an API allows it, make ranges small enough for one page.
+- On 1.5 waiting requests occupy regular workers: a computation on 2 threads took twice as long beside a scan.
 - `ManagedAsyncTaskQueue` and BLOCKED without tasks are internal DuckDB API. They are used in one file, with a test per DuckDB line.
 
 Rejected for now: an I/O thread of our own as fetcher. It isolates waits completely (476 to 501 ms above), but is more code with
