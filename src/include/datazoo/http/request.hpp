@@ -58,6 +58,9 @@ struct Request {
 	std::string content_type;
 	Repeat repeat = Repeat::NOT_PROCESSED_ONLY;
 	size_t max_body_bytes = size_t(64) << 20; // after decompression
+	//! For Repeat::NEVER: a kept connection will do. If the site had closed it, that is a failure for the caller like any other; it
+	//! must be able to find out what arrived.
+	bool pooled = false;
 	bool brief = false;                       // metadata, tokens: see Governor::TryAcquire
 
 	//! Instead of `body`: reads up to `size` bytes at `offset`. By offset, so that a repeated request can start again.

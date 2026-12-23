@@ -253,8 +253,9 @@ Exchange::Step Exchange::Advance() {
 	// What must not be done twice gets a connection of its own: on a used one, "closed while idle" and "closed after it acted" look
 	// the same.
 	const bool repeatable = Repeatable();
-	const auto key = repeatable ? PoolKey(parts.transport, request.origin, login) : std::string();
-	auto lease = repeatable ? parts.pool.Take(key, now) : ConnectionPool::Lease();
+	const bool pooled = repeatable || (request.pooled && request.repeat == Repeat::NEVER);
+	const auto key = pooled ? PoolKey(parts.transport, request.origin, login) : std::string();
+	auto lease = pooled ? parts.pool.Take(key, now) : ConnectionPool::Lease();
 	bool reused = lease.connection != nullptr;
 	Canceller sending = canceller;
 	if (request.repeat != Repeat::SAFE) {
@@ -276,7 +277,7 @@ Exchange::Step Exchange::Advance() {
 			policy.observe(request, a);
 		}
 		const bool dropped = (a.failure == Failure::SEND || a.failure == Failure::RECEIVE) && a.response.status == 0 && !a.sink_touched;
-		if (reused && dropped && a.took < kClosedWhileIdle && !canceller.Stopped()) {
+		if (repeatable && reused && dropped && a.took < kClosedWhileIdle && !canceller.Stopped()) {
 			lease = ConnectionPool::Lease();
 			reused = false;
 			continue;
@@ -291,7 +292,7 @@ Exchange::Step Exchange::Advance() {
 	             : fine           ? Governor::Outcome::SUCCESS
 	                              : Governor::Outcome::OTHER,
 	             asked.count());
-	if (repeatable && a.Answered() && a.reusable) {
+	if (pooled && a.Answered() && a.reusable) {
 		parts.pool.Return(key, std::move(lease), parts.clock.Now());
 	}
 	lease = ConnectionPool::Lease();

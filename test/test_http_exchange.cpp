@@ -83,6 +83,24 @@ TEST_CASE("a single-use request goes out once, on a connection of its own", "[ht
 	}
 }
 
+TEST_CASE("a request whose failures the caller handles may use a kept connection, and every failure is handed back", "[http][exchange][pool]") {
+	auto part = With(Repeat::NEVER);
+	part.pooled = true;
+	for (auto &first : {Fail(Failure::RECEIVE, Sent::MAYBE), Fail(Failure::SEND, Sent::NO), Fail(Failure::CONNECT, Sent::NO), Answer(429), Answer(503)}) {
+		World w({Answer(200), Answer(308), first, Answer(200)});
+		w.Run(); // leaves an idle connection
+		CHECK(w.Run(part).attempt.response.status == 308);
+		auto o = w.Run(part);
+		CHECK(o.attempts == 1);
+		CHECK(o.attempt.failure == first.failure);
+		CHECK(o.attempt.response.status == first.response.status);
+		REQUIRE(w.site.sent.size() == 3);
+		CHECK(w.site.sent[1].connection == 1);
+		CHECK(w.site.sent[2].connection == 1);
+		CHECK_FALSE(w.site.sent[2].cancellable); // still a write
+	}
+}
+
 TEST_CASE("only reads reuse connections", "[http][exchange][pool]") {
 	World w({Answer(200)});
 	w.Run();
