@@ -346,6 +346,27 @@ TEST_CASE("a body of exactly max_body_bytes is fine", "[http][transport]") {
 	CHECK(Send(*c, r).Answered());
 }
 
+TEST_CASE("a body takes no more memory than its announced size", "[http][transport][memory]") {
+	const std::string file(5500000, 'x'); // growing by doubling ends well above this
+	Site s(Options(), [&](Peer &p) {
+		Asked asked;
+		p.Next(asked);
+		p.Answer(200, "", file);
+		p.Next(asked);
+		p.Write("HTTP/1.1 200 OK\r\nContent-Length: 50000000\r\n\r\n"); // to HEAD
+	});
+	HttplibTransport t(Config());
+	auto c = t.Open(Get(s).origin);
+	auto a = Send(*c, Get(s));
+	CHECK(a.response.body == file);
+	CHECK(a.response.body.capacity() < file.size() + 100000);
+	auto head = Get(s);
+	head.method = "HEAD";
+	const auto none = Send(*c, head);
+	CHECK(none.Answered());
+	CHECK(none.response.body.capacity() < 1000);
+}
+
 TEST_CASE("a sink takes the body of a success, not of an error", "[http][transport]") {
 	std::string big;
 	for (int i = 0; i < 300000; i++) {

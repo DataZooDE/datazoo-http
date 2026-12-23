@@ -33,6 +33,7 @@ constexpr milliseconds kGrace {20};    // for a stopped request to end by itself
 constexpr milliseconds kLongTry {4000}; // for an address that is not the last one; a lost first packet is repeated after 1 and 3 s
 constexpr size_t kMostAddresses = 8;
 constexpr size_t kBlock = 65536;
+constexpr size_t kMostReserved = size_t(64) << 20; // on the word of a site
 constexpr const char *kOwnRequest = "x-datazoo-own"; // tells our request from the CONNECT to a proxy; never sent
 
 template <class T, void (*FREE)(T *)>
@@ -555,8 +556,15 @@ struct Work {
 		} else if (decode && (encoding == "br" || encoding == "zstd" || encoding == "deflate" || encoding == "compress")) {
 			return Give(Failure::RECEIVE, origin.host + " sent an answer compressed with " + encoding + ", which nobody asked for");
 		}
-		if (!zipped && !lib::detail::is_chunked_transfer_encoding(r.headers) && r.get_header_value_u64("Content-Length") > max_body_bytes) {
-			return TooLarge();
+		if (!zipped && !lib::detail::is_chunked_transfer_encoding(r.headers)) {
+			const auto size = r.get_header_value_u64("Content-Length");
+			if (size > max_body_bytes) {
+				return TooLarge();
+			}
+			if (message.method != "HEAD" && !(has_sink && r.status < 300)) {
+				// growing piece by piece ends at up to twice the size, for as long as the body lives
+				body.reserve(std::min<size_t>(size, kMostReserved));
+			}
 		}
 		return true;
 	}
