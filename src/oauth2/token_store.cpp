@@ -1,0 +1,208 @@
+#include "datazoo/oauth2/token_store.hpp"
+
+#include "datazoo/oauth2/provider.hpp"
+
+#include <algorithm>
+
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace datazoo {
+namespace oauth2 {
+
+namespace {
+constexpr std::chrono::milliseconds kAsk {10}; // how often a wait asks whether to stop
+constexpr size_t kSpentTokens = 4096;
+
+int64_t ProcessId() {
+#ifdef _WIN32
+	return _getpid();
+#else
+	return getpid();
+#endif
+}
+
+std::string SpentKey(const std::string &identity, const std::string &refresh_token) {
+	LoginParts parts;
+	parts.provider = "spent";
+	parts.site = identity;
+	parts.login = refresh_token;
+	return LoginIdentity(parts);
+}
+} // namespace
+
+TokenStore::TokenStore(size_t max_logins_p, http::Clock &clock_p, std::function<int64_t()> process_p)
+    : max_logins(max_logins_p), clock(clock_p), process(process_p ? std::move(process_p) : ProcessId), owner(process()) {
+}
+
+void TokenStore::ForgetParent() {
+	const auto now = process();
+	if (now != owner) {
+		owner = now;
+		for (auto &login : logins) {
+			login.second.fetch = 0; // that thread stayed in the parent; its refresh token stays spent
+		}
+	}
+}
+
+TokenStore::Entry &TokenStore::Find(const std::string &identity) {
+	if (!logins.count(identity) && logins.size() >= max_logins) {
+		auto oldest = logins.end();
+		for (auto it = logins.begin(); it != logins.end(); ++it) {
+			if (!it->second.fetch && (oldest == logins.end() || it->second.used < oldest->second.used)) {
+				oldest = it;
+			}
+		}
+		if (oldest != logins.end()) {
+			logins.erase(oldest);
+		}
+	}
+	auto &entry = logins[identity];
+	entry.used = clock.Now();
+	return entry;
+}
+
+bool TokenStore::Fresh(const Entry &entry) {
+	return !entry.tokens.access_token.empty() &&
+	       (entry.tokens.expires_in <= 0 || (clock.Now() < entry.expires && clock.UnixSeconds() < entry.expires_unix));
+}
+
+void TokenStore::Put(Entry &entry, const TokenAnswer &tokens) {
+	auto refresh = tokens.refresh_token.empty() ? entry.tokens.refresh_token : tokens.refresh_token;
+	entry.tokens = tokens;
+	entry.tokens.refresh_token = std::move(refresh);
+	// early, so that a token does not end during a request
+	const auto usable = tokens.expires_in > 120 ? tokens.expires_in - 60 : tokens.expires_in / 2;
+	entry.expires = clock.Now() + std::chrono::seconds(usable);
+	entry.expires_unix = clock.UnixSeconds() + usable;
+}
+
+std::string TokenStore::AccessToken(const std::string &identity, const std::string &rejected, const http::Canceller &canceller,
+                                    Grant &grant) {
+	uint64_t waited_for = 0;
+	while (true) {
+		uint64_t mine = 0;
+		std::string refresh_token;
+		{
+			Guard guard(lock);
+			ForgetParent();
+			auto &entry = Find(identity);
+			if (Fresh(entry) && entry.tokens.access_token != rejected) {
+				return entry.tokens.access_token;
+			}
+			if (waited_for && entry.failed == waited_for) {
+				throw LoginError(entry.problem, entry.text, entry.error);
+			}
+			if (entry.fetch) {
+				waited_for = entry.fetch;
+			} else {
+				mine = entry.fetch = ++fetches;
+				refresh_token = entry.tokens.refresh_token;
+			}
+		}
+		if (!mine) {
+			if (canceller.Stopped()) {
+				throw LoginError(LoginProblem::CANCELLED, "cancelled while waiting for an access token");
+			}
+			if (clock.Now() >= canceller.deadline) {
+				throw LoginError(LoginProblem::DEADLINE, "no access token in time");
+			}
+			clock.Sleep(kAsk);
+			continue;
+		}
+
+		//! Ends the fetch if it is still the current one. A login, a Forget or a fork may have come in between.
+		auto end = [&](const std::function<void(Entry &)> &with) {
+			Guard guard(lock);
+			auto it = logins.find(identity);
+			if (it == logins.end() || it->second.fetch != mine) {
+				return false;
+			}
+			it->second.fetch = 0;
+			if (with) {
+				with(it->second);
+			}
+			return true;
+		};
+		Grant::Result result;
+		try {
+			result = grant.Fetch(refresh_token, canceller);
+		} catch (LoginError &e) {
+			const bool own = e.problem == LoginProblem::CANCELLED || e.problem == LoginProblem::DEADLINE; // concerns this caller only
+			const bool current = end([&](Entry &entry) {
+				if (!own) {
+					entry.failed = mine;
+					entry.problem = e.problem;
+					entry.text = e.what();
+					entry.error = e.error;
+				}
+			});
+			if (current || own) {
+				throw;
+			}
+			continue;
+		} catch (...) {
+			end(nullptr);
+			throw;
+		}
+		if (end([&](Entry &entry) { Put(entry, result.tokens); })) {
+			if (result.rotated) {
+				grant.Rotated(result.tokens.refresh_token);
+			}
+			return result.tokens.access_token;
+		}
+	}
+}
+
+void TokenStore::Seed(const std::string &identity, const TokenAnswer &tokens) {
+	Guard guard(lock);
+	ForgetParent();
+	auto &entry = Find(identity);
+	entry.fetch = 0;
+	entry.tokens = TokenAnswer();
+	Put(entry, tokens);
+}
+
+void TokenStore::Forget(const std::string &identity) {
+	Guard guard(lock);
+	logins.erase(identity);
+}
+
+size_t TokenStore::Logins() {
+	Guard guard(lock);
+	return logins.size();
+}
+
+bool TokenStore::Spend(const std::string &identity, const std::string &refresh_token) {
+	auto key = SpentKey(identity, refresh_token);
+	Guard guard(lock);
+	if (!spent.insert(key).second) {
+		return false;
+	}
+	spent_order.push_back(std::move(key));
+	if (spent_order.size() > kSpentTokens) {
+		spent.erase(spent_order.front());
+		spent_order.pop_front();
+	}
+	return true;
+}
+
+void TokenStore::Unspend(const std::string &identity, const std::string &refresh_token) {
+	const auto key = SpentKey(identity, refresh_token);
+	Guard guard(lock);
+	if (spent.erase(key)) {
+		spent_order.erase(std::find(spent_order.begin(), spent_order.end(), key));
+	}
+}
+
+bool TokenStore::Spent(const std::string &identity, const std::string &refresh_token) {
+	const auto key = SpentKey(identity, refresh_token);
+	Guard guard(lock);
+	return spent.count(key) != 0;
+}
+
+} // namespace oauth2
+} // namespace datazoo
