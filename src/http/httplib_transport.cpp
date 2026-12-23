@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <condition_variable>
 #include <exception>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <system_error>
@@ -31,6 +32,7 @@ namespace {
 constexpr milliseconds kAsk {10};      // how often a request asks whether to stop
 constexpr milliseconds kGrace {20};    // for a stopped request to end by itself before it is left behind
 constexpr milliseconds kLongTry {4000}; // for an address that is not the last one; a lost first packet is repeated after 1 and 3 s
+constexpr milliseconds kThere {1000};  // for the rest of an answer that came before the request was sent
 constexpr size_t kMostAddresses = 8;
 constexpr size_t kBlock = 65536;
 constexpr size_t kMostReserved = size_t(64) << 20; // on the word of a site
@@ -201,6 +203,15 @@ struct Client {
 		static_cast<Client *>(SSL_CTX_get_app_data(SSL_get_SSL_CTX(ssl)))->broke = broke;
 	}
 
+	//! OpenSSL's callback of the connection. After a failed write OpenSSL refuses to read, too, but the site may have said why it closes
+	//! the connection. So the failure is told as "not now": httplib finds the connection closed and gives up by itself.
+	static long Written(BIO *bio, int what, const char *, size_t, int, long, int result, size_t *) {
+		if (what == (BIO_CB_WRITE | BIO_CB_RETURN) && result <= 0) {
+			BIO_set_retry_write(bio);
+		}
+		return result;
+	}
+
 	//! Is something there to read that belongs to no request?
 	bool Unasked() const {
 		return (session && SSL_pending(session) > 0) || lib::detail::select_read(http->socket(), 0, 0) != 0;
@@ -223,6 +234,7 @@ struct Flight {
 	bool out = false;      // the request may be on its way
 	bool answered = false; // there is a status
 	bool repeated = false; // httplib wants to send a second time
+	bool finished = false; // we have read the answer ourselves: whatever httplib does now does not matter
 	bool sink_touched = false;
 	bool done = false;
 	std::exception_ptr thrown;
@@ -460,6 +472,7 @@ std::shared_ptr<Client> HttplibTransport::Shared::MakeClient(const Origin &origi
 		auto c = client.get();
 		tls->set_session_verifier([c](lib::tls::session_t session) { // only looks on; httplib decides
 			c->session = static_cast<SSL *>(session);
+			BIO_set_callback_ex(SSL_get_wbio(c->session), Client::Written);
 			const auto result = SSL_get_verify_result(c->session);
 			c->distrust = result == X509_V_OK ? "" : X509_verify_cert_error_string(result);
 			return lib::SSLVerifierResponse::NoDecisionMade;
@@ -482,6 +495,57 @@ std::shared_ptr<Client> HttplibTransport::Shared::MakeClient(const Origin &origi
 // ---------------------------------------------------------------------------------------------------------------------------
 
 namespace {
+//! The open connection of a client, after the bytes that somebody has already read from it.
+class Rest : public lib::Stream {
+public:
+	Rest(Client &client, std::string first_p, milliseconds wait) : first(std::move(first_p)) {
+		const auto s = static_cast<time_t>(wait.count() / 1000), us = static_cast<time_t>(wait.count() % 1000 * 1000);
+		const auto socket = client.http->socket();
+		if (client.session) {
+			then.reset(new lib::detail::SSLSocketStream(socket, client.session, s, us, s, us));
+		} else {
+			then.reset(new lib::detail::SocketStream(socket, s, us, s, us));
+		}
+	}
+	ssize_t read(char *to, size_t size) override {
+		if (at == first.size()) {
+			return then->read(to, size);
+		}
+		const auto n = first.copy(to, size, at);
+		at += n;
+		return static_cast<ssize_t>(n);
+	}
+	bool is_readable() const override {
+		return at < first.size() || then->is_readable();
+	}
+	bool wait_readable() const override {
+		return at < first.size() || then->wait_readable();
+	}
+	bool wait_writable() const override {
+		return then->wait_writable();
+	}
+	ssize_t write(const char *from, size_t size) override {
+		return then->write(from, size);
+	}
+	void get_remote_ip_and_port(std::string &ip, int &port) const override {
+		then->get_remote_ip_and_port(ip, port);
+	}
+	void get_local_ip_and_port(std::string &ip, int &port) const override {
+		then->get_local_ip_and_port(ip, port);
+	}
+	socket_t socket() const override {
+		return then->socket();
+	}
+	time_t duration() const override {
+		return then->duration();
+	}
+
+private:
+	std::string first;
+	size_t at = 0;
+	std::unique_ptr<lib::Stream> then;
+};
+
 //! One request, on the worker's thread. Owns everything it needs; the caller's request only through Flight::Borrow.
 struct Work {
 	std::shared_ptr<Flight> flight;
@@ -495,6 +559,7 @@ struct Work {
 
 	const Request *request; // the caller's
 	lib::Request message;
+	bool in_between = false; // httplib takes what follows an answer in between for the body of that one
 	bool has_sink = false, has_source = false, decode = false;
 	size_t max_body_bytes = 0;
 	uint64_t to_send = 0;
@@ -506,6 +571,7 @@ struct Work {
 	std::unique_ptr<Gunzip> gunzip;
 	Failure reason = Failure::NONE; // found by us rather than by httplib
 	std::string reason_text;
+	int early_status = 0; // of an answer that came before the request was sent and is not complete
 	steady_clock::time_point last_progress = steady_clock::now();
 
 	bool Give(Failure failure, std::string text) {
@@ -572,9 +638,8 @@ struct Work {
 		}
 		last_progress = steady_clock::now();
 		if (!sink.write(block.data(), n)) {
-			if (steady_clock::now() - last_progress >= config->read_timeout) {
-				flight->Shutdown(); // else httplib waits as long again for an answer
-			}
+			ReadEarlyAnswer();
+			flight->Shutdown(); // else httplib may wait for an answer
 			return true; // httplib knows that it failed
 		}
 		last_progress = steady_clock::now();
@@ -598,6 +663,55 @@ struct Work {
 		flight->response = std::move(out);
 	}
 
+	static bool InBetween(int status) {
+		return status >= 100 && status < 200 && status != 101;
+	}
+	//! Reads an answer the way httplib does, for the two cases in which it does not: after an answer in between other than 100, and
+	//! after a request that could not be sent to the end. True: it is complete, and the caller has it.
+	bool ReadAnswer(std::string first, milliseconds wait) {
+		Rest stream(*client, std::move(first), wait);
+		lib::Response r;
+		do {
+			r = lib::Response();
+			char line[2048];
+			lib::detail::stream_line_reader reader(stream, line, sizeof(line));
+			if (!reader.getline() || !lib::detail::parse_status_line(reader.ptr(), r.version, r.status, r.reason) ||
+			    !lib::detail::read_headers(stream, r.headers)) {
+				return false;
+			}
+		} while (InBetween(r.status));
+		if (r.status == 204) {
+			TakeStatus(r, false);
+		} else {
+			int unused = 0;
+			if (!Begin(r) || (r.status != 304 && !lib::detail::read_content(
+			                                          stream, r, std::numeric_limits<size_t>::max(), unused, nullptr,
+			                                          [this](const char *d, size_t n, size_t, size_t) { return Receive(d, n); }, false))) {
+				return false;
+			}
+			if (gunzip && !gunzip->Complete()) {
+				return Give(Failure::RECEIVE, "the answer of " + origin.host + " ends in the middle");
+			}
+		}
+		std::lock_guard<std::mutex> guard(flight->lock);
+		flight->response.body = std::move(body);
+		flight->finished = true;
+		flight->changed.notify_all();
+		return true;
+	}
+	//! A site that refuses a large body answers and closes the connection, and the answer says why.
+	void ReadEarlyAnswer() {
+		if (ReadAnswer("", std::min<milliseconds>(config->read_timeout, kThere)) || (reason != Failure::NONE && reason != Failure::RECEIVE)) {
+			return;
+		}
+		// cut off: nobody may take the request for answered
+		reason = Failure::NONE;
+		std::lock_guard<std::mutex> guard(flight->lock);
+		early_status = flight->answered ? flight->response.status : 0;
+		flight->answered = false;
+		flight->response = Response();
+	}
+
 	//! Status and headers are there, a body may follow.
 	bool Begin(const lib::Response &r) {
 		last_progress = steady_clock::now();
@@ -613,8 +727,8 @@ struct Work {
 		}
 		if (zipped) {
 			gunzip.reset(new Gunzip());
-		} else if (decode && (encoding == "br" || encoding == "zstd" || encoding == "deflate" || encoding == "compress")) {
-			return Give(Failure::RECEIVE, origin.host + " sent an answer compressed with " + encoding + ", which nobody asked for");
+		} else if (decode && !encoding.empty() && encoding != "identity") {
+			return Give(Failure::RECEIVE, origin.host + " sent an answer encoded as " + encoding + ", which nobody asked for");
 		}
 		if (!zipped && !lib::detail::is_chunked_transfer_encoding(r.headers)) {
 			const auto size = r.get_header_value_u64("Content-Length");
@@ -680,8 +794,17 @@ struct Work {
 		auto &http = *client->http;
 		client->distrust.clear();
 		client->broke = false;
-		message.response_handler = [this](const lib::Response &r) { return Begin(r); };
-		message.content_receiver = [this](const char *d, size_t n, size_t, size_t) { return Receive(d, n); };
+		message.response_handler = [this](const lib::Response &r) {
+			in_between = InBetween(r.status);
+			return in_between || Begin(r);
+		};
+		message.content_receiver = [this](const char *d, size_t n, size_t, size_t) {
+			if (in_between) { // the first block is all that httplib had read ahead
+				ReadAnswer(std::string(d, n), config->read_timeout);
+				return false;
+			}
+			return Receive(d, n);
+		};
 		if (to_send > 0) {
 			message.content_length_ = static_cast<size_t>(to_send);
 			message.content_provider_ = [this](size_t offset, size_t length, lib::DataSink &sink) { return Provide(offset, length, sink); };
@@ -732,10 +855,13 @@ struct Work {
 		bool out, answered;
 		{
 			std::lock_guard<std::mutex> guard(flight->lock);
+			if (flight->finished) {
+				return; // the connection is not used again: httplib has lost count of it
+			}
 			out = flight->out;
 			answered = flight->answered;
 		}
-		if (ok && out && reason == Failure::NONE) {
+		if (ok && out && reason == Failure::NONE && !InBetween(answer.status)) {
 			if (gunzip && !gunzip->Complete()) {
 				Give(Failure::RECEIVE, "the answer of " + origin.host + " ends in the middle");
 			} else {
@@ -792,9 +918,8 @@ struct Work {
 			const bool late = steady_clock::now() - last_progress >= config->read_timeout;
 			if (handed_over < to_send || error == lib::Error::Write) {
 				failure = Failure::SEND;
-				if (answer.status >= 200) { // the site did not want to read on
-					TakeStatus(answer, false);
-					text = origin.host + " answered with status " + std::to_string(answer.status) + " before it had the whole request";
+				if (early_status) { // the site did not want to read on
+					text = origin.host + " answered with status " + std::to_string(early_status) + " before it had the whole request, and the answer ends in the middle";
 				} else {
 					text = late ? origin.host + " did not take the request in time" : "the connection to " + origin.host + " broke while the request was sent";
 				}
@@ -937,7 +1062,7 @@ private:
 		bool stopping = false, by_caller = false;
 		TimePoint leave;
 		std::unique_lock<std::mutex> guard(flight.lock);
-		while (!flight.done && !flight.repeated) {
+		while (!flight.done && !flight.repeated && !flight.finished) {
 			if (!stopping) {
 				guard.unlock();
 				try {
@@ -952,7 +1077,7 @@ private:
 					leave = steady_clock::now() + kGrace;
 				}
 			}
-			if (flight.done || flight.repeated) {
+			if (flight.done || flight.repeated || flight.finished) {
 				break;
 			}
 			flight.MakeRoom();
@@ -976,7 +1101,8 @@ private:
 		a.sink_touched = flight.sink_touched;
 		a.opened = flight.opened;
 		a.response = std::move(flight.response);
-		const bool repeated = flight.repeated;
+		const bool finished = flight.finished;
+		const bool repeated = flight.repeated && !finished;
 		const auto thrown = flight.thrown;
 		guard.unlock();
 
@@ -999,7 +1125,7 @@ private:
 		if (repeated) {
 			a.failure = Failure::RECEIVE;
 			a.error = origin.host + " closed the connection before it answered";
-		} else if (stopping && (!done || a.failure != Failure::NONE)) {
+		} else if (stopping && !finished && (!done || a.failure != Failure::NONE)) {
 			auto over = Over(by_caller);
 			a.failure = over.failure;
 			a.error = over.error;

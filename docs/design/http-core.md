@@ -304,6 +304,10 @@ Found while building:
 
 - httplib sends a request a second time if the connection closes right after it, also a POST. The second send is refused.
 - It takes a gzip stream that ends too early for a complete one, so the transport unpacks gzip itself.
+- It drops the body of an answer that came before the request was sent to the end, so "413, at most 4 MB" was lost. The transport reads it
+  itself. Over TLS that needs a callback on the connection: once a write has failed, OpenSSL reads nothing any more. An answer that is
+  cut off counts as none.
+- Of the answers in between it skips only 100. The transport also skips the others, such as 103; the connection is not used again then.
 - Each request runs on a thread of its own, about 0.1 ms with the round trip on loopback. The caller asks `Canceller` every 10 ms. If a
   stopped request does not end within 20 ms, the caller leaves; the thread touches the caller's request, sink and source only while
   the caller is there. Cancelling therefore does not depend on `shutdown` waking up a wait, which systems do differently.

@@ -279,10 +279,15 @@ TEST_CASE("an incomplete answer is a failure", "[http][transport]") {
 		answer = "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 4\r\n\r\nhalf";
 	}
 	SECTION("a compression nobody asked for") {
-		answer = "HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Length: 4\r\n\r\nhalf";
+		answer = "HTTP/1.1 200 OK\r\nContent-Encoding: snappy\r\nContent-Length: 4\r\n\r\nhalf";
 	}
-	SECTION("an answer in between") {
+	auto sent = Sent::YES;
+	SECTION("only an answer in between") {
+		sent = Sent::MAYBE;
 		answer = "HTTP/1.1 103 Early Hints\r\n\r\n";
+	}
+	SECTION("after an answer in between") {
+		answer = "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhalf";
 	}
 	Site s(Options(), [&](Peer &p) {
 		Asked asked;
@@ -292,9 +297,55 @@ TEST_CASE("an incomplete answer is a failure", "[http][transport]") {
 	});
 	auto a = Once(Config(), Get(s));
 	CHECK(a.failure == Failure::RECEIVE);
-	CHECK(a.sent == Sent::YES);
+	CHECK(a.sent == sent);
 	CHECK(!a.reusable);
 	CHECK(!a.error.empty());
+}
+
+TEST_CASE("answers in between are skipped", "[http][transport]") {
+	const std::string hints = "HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n";
+	const std::string text = std::string(20000, 'x') + "end";
+	std::string answer, expected = text;
+	bool closes = false;
+	SECTION("before a length") {
+		answer = hints + hints + "HTTP/1.1 200 OK\r\nX-A: 1\r\nContent-Length: " + std::to_string(text.size()) + "\r\n\r\n" + text;
+	}
+	SECTION("before chunks") {
+		answer = hints + "HTTP/1.1 200 OK\r\nX-A: 1\r\nTransfer-Encoding: chunked\r\n\r\n4e23\r\n" + text + "\r\n0\r\n\r\n";
+	}
+	SECTION("before gzip") {
+		const auto z = Gzip(text);
+		answer = "HTTP/1.1 100 Continue\r\n\r\n" + hints + "HTTP/1.1 200 OK\r\nX-A: 1\r\nContent-Encoding: gzip\r\nContent-Length: " +
+		         std::to_string(z.size()) + "\r\n\r\n" + z;
+	}
+	SECTION("before an answer that ends with the connection") {
+		answer = hints + "HTTP/1.1 200 OK\r\nX-A: 1\r\n\r\n" + text;
+		closes = true;
+	}
+	SECTION("before nothing") {
+		answer = hints + "HTTP/1.1 204 No Content\r\nX-A: 1\r\n\r\n";
+		expected = "";
+	}
+	Site s(Options(), [&](Peer &p) {
+		Asked asked;
+		while (p.Next(asked)) {
+			for (size_t at = 0; at < answer.size(); at += 7001) { // in pieces
+				p.Write(answer.substr(at, 7001));
+				std::this_thread::sleep_for(milliseconds(5));
+			}
+			if (closes) {
+				return;
+			}
+		}
+	});
+	auto a = Once(Config(), Get(s));
+	INFO(a.error);
+	CHECK(a.Answered());
+	CHECK(a.response.status == (expected.empty() ? 204 : 200));
+	CHECK(a.response.Header("x-a") == "1");
+	CHECK(a.response.Header("link").empty());
+	CHECK(a.response.body == expected);
+	CHECK(a.took < milliseconds(1500));
 }
 
 TEST_CASE("gzip is undone, and not asked for with a range", "[http][transport]") {
