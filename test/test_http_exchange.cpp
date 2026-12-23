@@ -351,3 +351,21 @@ TEST_CASE("a pool gives a connection to its key only, and drops old ones", "[htt
 		CHECK(pool.Take("a", now).connection);
 	}
 }
+
+TEST_CASE("every attempt is reported, also the ones that are repeated", "[http][exchange]") {
+	World w({Answer(429), Fail(Failure::RECEIVE, Sent::YES), Answer(200)});
+	std::vector<std::pair<std::string, int>> seen;
+	w.policy.observe = [&](const Request &r, const Attempt &a) { seen.emplace_back(r.target, a.response.status); };
+	w.Run();
+	CHECK(seen == std::vector<std::pair<std::string, int>> {{"/items?a=1", 429}, {"/items?a=1", 0}, {"/items?a=1", 200}});
+}
+
+TEST_CASE("an attempt on a connection that was closed while idle is reported too", "[http][exchange]") {
+	World w({Answer(200), Fail(Failure::RECEIVE, Sent::MAYBE), Answer(200)});
+	int seen = 0;
+	w.policy.observe = [&](const Request &, const Attempt &) { seen++; };
+	w.Run();
+	auto o = w.Run();
+	CHECK(o.attempts == 1);
+	CHECK(seen == 3);
+}

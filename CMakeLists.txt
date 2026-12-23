@@ -50,6 +50,7 @@ set(DATAZOO_OAUTH2_PURE_SOURCES
     src/http/governor.cpp
     src/http/pool.cpp
     src/http/exchange.cpp
+    src/http/due_timer.cpp
 )
 
 # DuckDB-coupled sources: need duckdb.hpp and/or DuckDB's vendored httplib.

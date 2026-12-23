@@ -242,6 +242,9 @@ Exchange::Step Exchange::Advance() {
 			lease.opened = parts.clock.Now();
 		}
 		a = lease.connection->Send(request, extra, sending);
+		if (policy.observe) {
+			policy.observe(request, a);
+		}
 		const bool dropped = (a.failure == Failure::SEND || a.failure == Failure::RECEIVE) && a.response.status == 0 && !a.sink_touched;
 		if (reused && dropped && a.took < kClosedWhileIdle && !canceller.Stopped()) {
 			lease = ConnectionPool::Lease();
