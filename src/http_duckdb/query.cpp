@@ -35,6 +35,11 @@ void RequireFileAccess(duckdb::ClientContext &context, const std::string &path) 
 	}
 }
 
+duckdb::weak_ptr<duckdb::ClientContext> OwningQuery(duckdb::optional_ptr<duckdb::FileOpener> opener, duckdb::FileOpenFlags flags) {
+	auto context = flags.MultiClientAccess() ? nullptr : duckdb::FileOpener::TryGetClientContext(opener);
+	return context ? duckdb::weak_ptr<duckdb::ClientContext>(context->shared_from_this()) : duckdb::weak_ptr<duckdb::ClientContext>();
+}
+
 void QueryCanceller::Check() const {
 	if (stop && *stop) { // first: after the scan is over the context may not be asked any more
 		throw duckdb::InterruptException();

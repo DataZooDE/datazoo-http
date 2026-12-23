@@ -3,6 +3,7 @@
 
 #include "datazoo/http_duckdb/query.hpp"
 
+#include "duckdb/common/local_file_system.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #if DATAZOO_HTTP_DUCKDB_2
@@ -592,4 +593,72 @@ TEST_CASE("a request for a file follows DuckDB's rule for files", "[access]") {
 		CHECK(refused(path) == "Permission Error: Cannot access file \"" + std::string(path) + "\" - file system operations are disabled by configuration");
 	}
 	CHECK_THAT(db.Error("SELECT * FROM read_text('/tmp/x')"), ContainsSubstring(refused("/tmp/x"))); // DuckDB's words
+}
+
+namespace {
+//! probe://here/<path> is the local file; remembers for whom each one was opened.
+struct ProbeFileSystem : public duckdb::LocalFileSystem {
+	struct Opened {
+		bool shared;
+		const duckdb::ClientContext *owner;
+	};
+	std::vector<Opened> &opened;
+
+	explicit ProbeFileSystem(std::vector<Opened> &opened) : opened(opened) {
+	}
+	static std::string Path(const std::string &path) {
+		return path.compare(0, 13, "probe://here/") == 0 ? path.substr(13) : path;
+	}
+	bool CanHandleFile(const std::string &path) override {
+		return path.compare(0, 13, "probe://here/") == 0;
+	}
+	bool IsManuallySet() override {
+		return true;
+	}
+	std::string CanonicalizePath(const std::string &path, duckdb::optional_ptr<duckdb::FileOpener>) override {
+		return path;
+	}
+	std::string GetName() const override {
+		return "ProbeFileSystem";
+	}
+	bool FileExists(const std::string &path, duckdb::optional_ptr<duckdb::FileOpener> opener) override {
+		return LocalFileSystem::FileExists(Path(path), opener);
+	}
+	duckdb::vector<duckdb::OpenFileInfo> Glob(const std::string &path, duckdb::FileOpener *) override {
+		return {duckdb::OpenFileInfo(path)};
+	}
+	duckdb::unique_ptr<duckdb::FileHandle> OpenFile(const std::string &path, duckdb::FileOpenFlags flags,
+	                                                duckdb::optional_ptr<duckdb::FileOpener> opener) override {
+		opened.push_back({flags.MultiClientAccess(), OwningQuery(opener, flags).lock().get()});
+		return LocalFileSystem::OpenFile(Path(path), flags, opener);
+	}
+};
+} // namespace
+
+TEST_CASE("an attached database file belongs to no query", "[query]") {
+	const std::string file = "owning_query_test.duckdb";
+	std::remove(file.c_str());
+	{
+		Db made;
+		made.Do("ATTACH '" + file + "' AS a");
+		made.Do("CREATE TABLE a.t AS SELECT 1 i");
+	}
+	std::vector<ProbeFileSystem::Opened> opened;
+	Db db;
+	db.db.GetFileSystem().RegisterSubSystem(duckdb::make_uniq<ProbeFileSystem>(opened));
+	db.Do("ATTACH 'probe://here/" + file + "' AS z (READ_ONLY)");
+	size_t shared = 0;
+	for (auto &o : opened) {
+		shared += o.shared;
+		CHECK((!o.shared || !o.owner)); // another connection will read it on its threads
+	}
+	CHECK(shared > 0);
+	opened.clear();
+	db.Do("SELECT octet_length(content) FROM read_blob('probe://here/" + file + "')");
+	REQUIRE(!opened.empty());
+	for (auto &o : opened) {
+		CHECK(o.owner == db.con.context.get());
+	}
+	CHECK(OwningQuery(nullptr, duckdb::FileFlags::FILE_FLAGS_READ).lock() == nullptr);
+	std::remove(file.c_str());
 }

@@ -29,7 +29,7 @@ A layer never includes a header of a layer above it; a CI check greps for it, li
 | `Response` | status, headers, body or sink result, timings | judging the status |
 | `Transport` | one attempt on one connection; reports how far it got | retries, waiting |
 | `ConnectionPool` | idle connections per `ConnectionKey`; age and count limits; fork-safe | who may send |
-| `Governor` | how many requests a site gets at once; pauses after 429/503 | why a request is made |
+| `Governor`, `Governors` | how many requests a login gets on a site at once; pauses after 429/503 | why a request is made |
 | `Exchange` | the loop: permit, connection, attempt, classify, wait, repeat | HTTP status meaning for a product |
 | `Redactor` | removes live secrets from any text, raw, URL-encoded, JSON-escaped, base64 | deciding what is logged |
 | `Canceller` | "stop now?" plus a deadline | what to do afterwards |
@@ -86,7 +86,7 @@ sends 0 while it is still busy. `jitter` spreads the own delays, for many proces
 
 ### Governor
 
-A window of requests in flight per site (additive increase, multiplicative decrease), with `Retry-After`, epochs and slow answers:
+A window of requests in flight per login and site (additive increase, multiplicative decrease), with `Retry-After`, epochs and slow answers:
 
 - **Cut.** A throttled answer halves the most requests that were in flight in the last 10 to 20 s. The number at that moment says little:
   the answer may find the one request that is left, or the first of many. One burst of refusals counts once.
@@ -106,7 +106,7 @@ moment, 50 successes a stream):
 
 New: `TryAcquire` is called before
 a task is put on a thread, and a pause is a due time at which the request is submitted, never a sleep inside a task: with two
-pool threads, sleeping tasks delayed an unrelated scan from 0.1 s to 5.9 s. Limits are per site and per extension in a process: each
+pool threads, sleeping tasks delayed an unrelated scan from 0.1 s to 5.9 s. Limits are per login, site and extension in a process: each
 extension has its own copy of this library.
 
 ### Credentials stay on their origin
@@ -128,6 +128,9 @@ sessions. Signed URLs are sent byte for byte.
 
 - `QueryCanceller`: `ClientContext::BlockingInterruptCheck` (`IsInterrupted` alone misses `max_execution_time`), plus the stop
   flag of a scan. Every wait asks it at least every 10 ms.
+- `OwningQuery` for file handles. The file of an attached database is read by every connection, on its own threads. A `ClientContext`
+  taken from the opener would let the connection that attached it stop the queries of others, and its logger is freed after each
+  statement: reading it from another connection crashed DuckDB. DuckDB marks such files with `FILE_FLAGS_MULTI_CLIENT_ACCESS`.
 - `RequireExternalAccess` before any request; credential files are read through DuckDB's file system.
 - Requests appear in DuckDB's HTTP log with redacted URLs and without header values.
 - `PagedScan`: products implement `PageSource` and get cancellation, read-ahead, memory bounds and both DuckDB lines.
