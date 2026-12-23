@@ -22,6 +22,11 @@ struct TokenAccess {
 TokenAnswer ExchangeCode(const TokenAccess &access, const Provider &provider, const Client &client, const PendingLogin &login,
                          const std::string &code, const http::Canceller &canceller);
 
+//! For grants that have no class here: a signed assertion, a token exchange, a device code. `grant`: grant_type and what belongs to
+//! it. `repeat`: SAFE, or NEVER for what works once; that is sent again only if the site cannot have seen it. Throws LoginError.
+TokenAnswer RequestToken(const TokenAccess &access, const Provider &provider, const Client &client, const Params &grant, http::Repeat repeat,
+                         const http::Canceller &canceller);
+
 class ClientCredentialsGrant : public Grant {
 public:
 	ClientCredentialsGrant(TokenAccess access, Provider provider, Client client);

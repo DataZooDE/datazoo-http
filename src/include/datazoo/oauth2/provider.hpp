@@ -13,7 +13,8 @@ using Params = std::vector<std::pair<std::string, std::string>>;
 enum class ClientAuthentication {
 	BODY,  // client_id and client_secret among the parameters
 	BASIC, // Authorization: Basic, encoded as RFC 6749 §2.3.1 says
-	NONE   // always a public client
+	NONE,  // always a public client
+	ABSENT // the grant itself says who asks, as with a signed assertion of a service: no client_id
 };
 
 enum class TokenRequestFormat { FORM, JSON };
@@ -39,6 +40,8 @@ struct Provider {
 	//! token? Then the login stays, and the next call sends the token again; the same call never does. The risk: a gateway may
 	//! answer 502 or 504 for a site that did act. An answer that is lost or cut off always costs the login.
 	bool errors_keep_refresh_token = false;
+	//! Error codes of this site besides the registered ones. They appear in messages, so only fixed words belong here.
+	std::vector<std::string> error_codes;
 	int64_t default_lifetime = 1800; // seconds, for an answer that does not say
 };
 

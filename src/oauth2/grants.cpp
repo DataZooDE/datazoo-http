@@ -12,6 +12,7 @@ using std::chrono::milliseconds;
 
 namespace {
 constexpr milliseconds kAsk {10}; // how often a wait asks whether to stop
+const char *const kTokenRequest = "the token request";
 
 //! The client's proof in a header, for the token endpoint only.
 class ClientLogin : public http::Authenticator {
@@ -173,12 +174,12 @@ TokenAnswer Judge(const TokenAccess &access, const Provider &provider, const Rep
 			return tokens;
 		}
 	}
-	const auto error = a.Answered() ? ParseErrorAnswer(a.response.body, reply.secrets) : OAuthError();
+	const auto error = a.Answered() ? ParseErrorAnswer(a.response.body, reply.secrets, provider.error_codes) : OAuthError();
 	if (error.Known() && error.code != "server_error" && error.code != "temporarily_unavailable") {
 		may_be_used = false;
 		const bool user = NeedsUser(error.code);
 		throw LoginError(user ? LoginProblem::NEEDS_LOGIN : LoginProblem::REFUSED,
-		                 name + " refused " + what + " (" + error.Text() + ")" + (user ? ": a new login is needed" : ""), error);
+		                 name + " refused " + what + " (" + error.Text() + ")" + (user ? ": a new login is needed" : ""), error, status);
 	}
 	const bool no_tokens = provider.errors_keep_refresh_token && what == "the refresh" && a.Answered() &&
 	                       a.response.body.find("access_token") == std::string::npos;
@@ -186,20 +187,21 @@ TokenAnswer Judge(const TokenAccess &access, const Provider &provider, const Rep
 		may_be_used = false;
 	}
 	if (may_be_used && twice == Twice::NEVER) {
-		const auto lost = what == "the login" ? ", so the code may be used up: a new login is needed"
-		                                      : ", so the refresh token may be used up: a new login is needed";
-		throw LoginError(LoginProblem::LOST, "the answer of " + name + " to " + what + " was lost (" + why + ")" + lost, error);
+		const auto lost = what == "the login"     ? ", so the code may be used up: a new login is needed"
+		                  : what == kTokenRequest ? ", so it may have worked and does not work twice: a new login is needed"
+		                                          : ", so the refresh token may be used up: a new login is needed";
+		throw LoginError(LoginProblem::LOST, "the answer of " + name + " to " + what + " was lost (" + why + ")" + lost, error, status);
 	}
 	if (a.failure == Failure::CANCELLED) {
-		throw LoginError(LoginProblem::CANCELLED, what + " at " + name + " was cancelled");
+		throw LoginError(LoginProblem::CANCELLED, what + " at " + name + " was cancelled", error, status);
 	}
 	if (reply.out_of_time) {
-		throw LoginError(LoginProblem::DEADLINE, "no time left for " + what + " at " + name + " (" + why + ")");
+		throw LoginError(LoginProblem::DEADLINE, "no time left for " + what + " at " + name + " (" + why + ")", error, status);
 	}
 	if (status >= 400 && status < 500 && status != 408 && status != 429) {
-		throw LoginError(LoginProblem::REFUSED, name + " refused " + what + " (" + why + ")", error);
+		throw LoginError(LoginProblem::REFUSED, name + " refused " + what + " (" + why + ")", error, status);
 	}
-	throw LoginError(LoginProblem::UNAVAILABLE, name + " gave no usable answer to " + what + " (" + why + "); try again later", error);
+	throw LoginError(LoginProblem::UNAVAILABLE, name + " gave no usable answer to " + what + " (" + why + "); try again later", error, status);
 }
 } // namespace
 
@@ -214,6 +216,14 @@ TokenAnswer ExchangeCode(const TokenAccess &access, const Provider &provider, co
 	return Judge(access, provider, reply, "the login", Twice::NEVER, may_be_used);
 }
 
+TokenAnswer RequestToken(const TokenAccess &access, const Provider &provider, const Client &client, const Params &grant, http::Repeat repeat,
+                         const http::Canceller &canceller) {
+	const auto twice = repeat == http::Repeat::SAFE ? Twice::HARMLESS : Twice::NEVER;
+	bool may_be_used = false;
+	const auto reply = Ask(access, provider, client, grant, twice, canceller, may_be_used);
+	return Judge(access, provider, reply, kTokenRequest, twice, may_be_used);
+}
+
 ClientCredentialsGrant::ClientCredentialsGrant(TokenAccess access_p, Provider provider_p, Client client_p)
     : access(std::move(access_p)), provider(std::move(provider_p)), client(std::move(client_p)) {
 }
@@ -226,7 +236,7 @@ Grant::Result ClientCredentialsGrant::Fetch(const std::string &, const http::Can
 	bool may_be_used = false;
 	const auto reply = Ask(access, provider, client, grant, Twice::HARMLESS, canceller, may_be_used);
 	Result out;
-	out.tokens = Judge(access, provider, reply, "the token request", Twice::HARMLESS, may_be_used);
+	out.tokens = Judge(access, provider, reply, kTokenRequest, Twice::HARMLESS, may_be_used);
 	out.tokens.refresh_token.clear(); // the credentials are the login
 	return out;
 }

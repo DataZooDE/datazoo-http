@@ -33,7 +33,8 @@ struct OAuthError {
 };
 
 //! `secrets`: what the request contained, so that a site that echoes it does not put it into an error text.
-OAuthError ParseErrorAnswer(const std::string &body, const std::vector<std::string> &secrets);
+//! `more_codes`: codes of this site besides the registered ones.
+OAuthError ParseErrorAnswer(const std::string &body, const std::vector<std::string> &secrets, const std::vector<std::string> &more_codes = {});
 OAuthError MakeOAuthError(const std::string &code, const std::string &description, const std::vector<std::string> &secrets);
 
 //! One short line of foreign text. Whatever shares 8 characters in a row with a secret is replaced, in any of its encodings: a site may
@@ -52,8 +53,8 @@ enum class LoginProblem {
 //! what() never contains a token, code, secret or verifier.
 class LoginError : public std::runtime_error {
 public:
-	LoginError(LoginProblem problem, const std::string &text, OAuthError error = OAuthError())
-	    : std::runtime_error(text), problem(problem), error(std::move(error)) {
+	LoginError(LoginProblem problem, const std::string &text, OAuthError error = OAuthError(), int status = 0)
+	    : std::runtime_error(text), problem(problem), error(std::move(error)), status(status) {
 	}
 	bool NeedsLogin() const {
 		return problem == LoginProblem::NEEDS_LOGIN || problem == LoginProblem::LOST;
@@ -61,6 +62,7 @@ public:
 
 	LoginProblem problem;
 	OAuthError error;
+	int status; // of the token endpoint's last answer; 0: there was none
 };
 
 } // namespace oauth2

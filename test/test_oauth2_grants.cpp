@@ -417,6 +417,61 @@ TEST_CASE("client credentials are repeated like a read", "[oauth2][client-creden
 	CHECK(s.site.bodies.size() == 4); // the same login again would not help
 }
 
+TEST_CASE("a grant without a class of its own", "[oauth2][request-token]") {
+	Setup s({Answer(503), Tokens("access-1", "", 0)});
+	s.provider.client_authentication = ClientAuthentication::ABSENT;
+	s.provider.default_lifetime = 3600;
+	const Params signed_by_us = {{"grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"}, {"assertion", "signed/secret-text"}};
+	auto t = RequestToken(s.Access(), s.provider, Client(), signed_by_us, Repeat::SAFE, s.canceller);
+	CHECK(t.access_token == "access-1");
+	CHECK(t.expires_in == 3600);
+	REQUIRE(s.site.bodies.size() == 2);
+	CHECK(s.site.bodies[1] == "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=signed%2Fsecret-text");
+	CHECK(s.redactor.Redact("signed/secret-text access-1") == "*** ***");
+
+	// what works once is not sent again after it may have arrived, but after a 429
+	s.provider.client_authentication = ClientAuthentication::BODY;
+	for (bool lost : {true, false}) {
+		s.site.bodies.clear();
+		s.site.answers = {lost ? Fail(Failure::RECEIVE, Sent::MAYBE) : Answer(429), Tokens("access-2")};
+		const Params code = {{"grant_type", "urn:ietf:params:oauth:grant-type:device_code"}, {"device_code", "device-secret"}};
+		if (lost) {
+			try {
+				RequestToken(s.Access(), s.provider, s.client, code, Repeat::NEVER, s.canceller);
+				FAIL("no exception");
+			} catch (LoginError &e) {
+				CHECK(e.problem == LoginProblem::LOST);
+				CHECK(e.what() == std::string("the answer of Example to the token request was lost (it broke), so it may have worked and does not "
+				                              "work twice: a new login is needed"));
+			}
+		} else {
+			CHECK(RequestToken(s.Access(), s.provider, s.client, code, Repeat::NEVER, s.canceller).access_token == "access-2");
+		}
+		CHECK(s.site.bodies.size() == (lost ? 1 : 2));
+	}
+	CHECK(s.redactor.Redact("device-secret") == "***");
+}
+
+TEST_CASE("a LoginError says what the site answered, with the site's own codes if they are named", "[oauth2][request-token]") {
+	Setup s({Refused("gone_client", "x", 401), Refused("gone_client", "no such client", 401), Answer(200, {}, "{}"), Fail(Failure::TLS, Sent::NO)});
+	auto failure = [&] {
+		try {
+			RequestToken(s.Access(), s.provider, s.client, {{"grant_type", "x"}, {"assertion", "secret-1"}}, Repeat::SAFE, s.canceller);
+		} catch (LoginError &e) {
+			return e;
+		}
+		return LoginError(LoginProblem::CANCELLED, "no exception");
+	};
+	CHECK(failure().error.code.empty());
+	s.provider.error_codes = {"gone_client"};
+	auto e = failure();
+	CHECK(e.problem == LoginProblem::REFUSED);
+	CHECK(e.status == 401);
+	CHECK(e.error.Text() == "gone_client: no such client");
+	CHECK(failure().status == 200);
+	CHECK(failure().status == 0);
+}
+
 TEST_CASE("a judge also decides about answers to token requests", "[oauth2][client-credentials][refresh][judge]") {
 	const bool assertion = GENERATE(false, true); // then every repeat is a new request
 	auto judge = [](const Attempt &a) { return a.response.status == 500 ? Judgement {Verdict::FAILED, false} : JudgeByStatus(a); };

@@ -112,10 +112,15 @@ OAuthError MakeOAuthError(const std::string &code, const std::string &descriptio
 	return out;
 }
 
-OAuthError ParseErrorAnswer(const std::string &body, const std::vector<std::string> &secrets) {
+OAuthError ParseErrorAnswer(const std::string &body, const std::vector<std::string> &secrets, const std::vector<std::string> &more_codes) {
 	JsonFields fields;
 	ReadJsonObject(body, fields);
-	auto out = MakeOAuthError(Text(fields, "error"), Text(fields, "error_description"), secrets);
+	const auto code = Text(fields, "error"), description = Text(fields, "error_description");
+	auto out = MakeOAuthError(code, description, secrets);
+	if (!out.Known() && std::find(more_codes.begin(), more_codes.end(), code) != more_codes.end()) {
+		out.code = code;
+		out.description = CleanText(description, secrets);
+	}
 	const auto numbers = fields.find("error_codes");
 	if (numbers != fields.end() && numbers->second.number >= 1 && numbers->second.number < 1e15) {
 		out.number = static_cast<int64_t>(numbers->second.number);

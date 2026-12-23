@@ -73,15 +73,20 @@ void NeedsId(const Client &client) {
 } // namespace
 
 TokenRequest MakeTokenRequest(const Provider &provider, const Client &client, const Params &grant) {
-	NeedsId(client);
-	if (provider.client_authentication == ClientAuthentication::NONE && !client.secret.empty()) {
+	const bool absent = provider.client_authentication == ClientAuthentication::ABSENT;
+	if (!absent) {
+		NeedsId(client);
+	}
+	if ((absent || provider.client_authentication == ClientAuthentication::NONE) && !client.secret.empty()) {
 		throw std::invalid_argument("this provider takes no client secret");
 	}
 	TokenRequest out;
 	auto params = grant;
 	for (auto &p : grant) {
-		if (p.first == "code" || p.first == "code_verifier" || p.first == "refresh_token" || p.first == "assertion") {
-			out.secrets.push_back(p.second);
+		for (auto secret : {"code", "code_verifier", "refresh_token", "assertion", "subject_token", "actor_token", "device_code", "password"}) {
+			if (p.first == secret) {
+				out.secrets.push_back(p.second);
+			}
 		}
 	}
 	if (provider.scope_in_every_request && !client.scope.empty() && !Has(params, "scope")) {
@@ -98,7 +103,7 @@ TokenRequest MakeTokenRequest(const Provider &provider, const Client &client, co
 		                                     (encode ? http::PercentEncode(client.secret) : client.secret));
 		out.authorization = "Basic " + pair;
 		out.secrets.push_back(pair);
-	} else {
+	} else if (!absent) {
 		params.emplace_back("client_id", client.id);
 		if (!client.secret.empty()) {
 			params.emplace_back("client_secret", client.secret);
