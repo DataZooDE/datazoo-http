@@ -372,6 +372,88 @@ TEST_CASE("requests are in DuckDB's log, without the values of the query", "[sca
 	      "OK_200,2\nTooManyRequests_429,1\n");
 }
 
+TEST_CASE("ranges handed out by a listing come in the order of the listing", "[scan][listing]") {
+	std::string expected;
+	for (int range = 0; range < 21; range++) {
+		for (int row = 0; row < (range == 20 ? 30 : 50); row++) {
+			expected += std::to_string(range) + "," + std::to_string(row) + "\n";
+		}
+	}
+	for (int threads : {1, 2, 8}) {
+		for (int async_threads : {0, 1, 8}) {
+			for (int streams : {1, 3, 16}) {
+				Db db(threads, async_threads);
+				INFO(threads << " threads, " << async_threads << " async, " << streams << " streams");
+				const auto site = Name();
+				const auto sql = "FROM " + Pages(site, "ids=1030, ids_page=200, ids_latency=2, page_rows=50, latency=1, streams=" +
+				                                           std::to_string(streams));
+				CHECK(db.Rows(sql) == expected);
+				CHECK(Site(site).listings == 6);
+				CHECK(Site(site).requests == 6 + 21);
+				CHECK(Site(site).most_active <= streams + 1);
+				db.Do("CREATE TABLE t AS " + sql);
+				CHECK(db.Rows("FROM t") == expected);
+			}
+			if (!kAsync) {
+				break;
+			}
+		}
+	}
+}
+
+TEST_CASE("a listing without ids, and one in smaller pages", "[scan][listing]") {
+	for (int async_threads : {0, 4}) {
+		Db db(4, async_threads);
+		CHECK(db.Number("SELECT count(*) FROM " + Pages(Name(), "ids=0, ids_latency=5")) == 0);
+		CHECK(db.Number("SELECT count(*) FROM " + Pages(Name(), "ids=1000, ids_page=400, ids_heavy=100, page_rows=50")) == 1000);
+	}
+}
+
+TEST_CASE("ranges are read while the listing goes on", "[scan][listing][time]") {
+	if (!kAsync) {
+		SKIP("DuckDB 1.5 has no threads beside the workers");
+	}
+	Db db(1, 8);
+	// 10 listing pages of 30 ms, 40 batches of 30 ms, 4 at a time; one after the other: 1500, listing first: 600
+	const auto ms = Millis([&] {
+		CHECK(db.Number("SELECT count(*) FROM " +
+		                Pages(Name(), "ids=4000, ids_page=400, ids_latency=30, page_rows=100, latency=30, streams=4")) == 4000);
+	});
+	CHECK(ms < 500);
+}
+
+TEST_CASE("a listing goes no further than the reading needs", "[scan][listing][memory]") {
+	Db db(1, 8);
+	const auto site = Name();
+	CHECK(db.Number("SELECT count(*) FROM (FROM " + Pages(site, "ids=1000000, ids_page=400, page_rows=100, streams=4") + " LIMIT 10)") == 10);
+	CHECK(Site(site).listings < 40);
+	CHECK(Site(site).active == 0);
+}
+
+TEST_CASE("errors, interrupts and pauses of a listing", "[scan][listing][stop]") {
+	for (int threads : {1, 4}) {
+		for (int async_threads : {0, 4}) {
+			Db db(threads, async_threads);
+			INFO(threads << " threads, " << async_threads << " async");
+			for (std::string at : {"0", "400"}) {
+				CHECK(db.Error("FROM " + Pages(Name(), "ids=1000, ids_page=200, ids_latency=2, ids_fail=" + at)) ==
+				      "IO Error: Listing: 500 at " + at);
+			}
+			CHECK(db.Error("FROM " + Pages(Name(), "ids=1000, ids_page=200, fail=0")) == "IO Error: Site: 500 for the page at 0");
+			CHECK(db.Number("SELECT count(*) FROM " + Pages(Name(), "ids=2000, ids_page=200, throttle=3, pause=0")) == 2000);
+			const auto site = Name();
+			std::string error;
+			const auto ms = Millis([&] {
+				Interrupt later(db, 100);
+				error = db.Error("FROM " + Pages(site, "ids=1000, ids_page=200, ids_latency=20000"));
+			});
+			CHECK_THAT(error, ContainsSubstring("INTERRUPT"));
+			CHECK(ms < 600);
+			CHECK(Site(site).active == 0);
+		}
+	}
+}
+
 #if DATAZOO_HTTP_DUCKDB_2
 TEST_CASE("the thread that resumes a scan may hold the last reference to it", "[scan][stop]") {
 	// DuckDB keeps the scan's task alive during the callback. If the query ends meanwhile, the scan is destroyed right there,
@@ -437,20 +519,21 @@ TEST_CASE("queries that end at any moment leave nothing behind", "[scan][stress]
 		const auto options = "ranges=12, rows=2000, streams=" + std::to_string(1 + random() % 8) +
 		                     ", latency=" + std::to_string(random() % 4) + (random() % 2 ? ", throttle=3, pause=0" : "") +
 		                     (random() % 4 ? "" : ", fail=700, fail_range=5");
+		const auto listed = random() % 2 ? ", ids=20000, ids_page=1000, ids_latency=2" : "";
 		const int after = static_cast<int>(random() % 40);
 		switch (random() % 3) {
 		case 0: {
 			Interrupt later(db, after);
-			db.con.Query("SELECT count(*) FROM " + Pages(site, options));
+			db.con.Query("SELECT count(*) FROM " + Pages(site, options + listed));
 			break;
 		}
 		case 1: {
-			Stream result(db.con, "FROM " + Pages(site, options));
+			Stream result(db.con, "FROM " + Pages(site, options + listed));
 			std::this_thread::sleep_for(milliseconds(after));
 			break; // dropped, perhaps before its first row
 		}
 		default:
-			db.con.Query("FROM " + Pages(site, options) + " LIMIT " + std::to_string(random() % 5000));
+			db.con.Query("FROM " + Pages(site, options + listed) + " LIMIT " + std::to_string(random() % 5000));
 		}
 		REQUIRE(db.Number("SELECT 42") == 42);
 		REQUIRE(Site(site).active == 0);

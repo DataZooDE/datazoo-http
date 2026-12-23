@@ -11,7 +11,8 @@ struct PagesBind : public TableFunctionData {
 	string site, extra;
 	std::map<string, int64_t> p {{"ranges", 4},  {"rows", 1000}, {"page_rows", 100}, {"streams", 4}, {"decode_ms", 0},
 	                             {"latency", 0}, {"pad", 0},     {"fail", -1},       {"drop", 0},    {"throttle", 0},
-	                             {"pause", 1},   {"heavy", 0},   {"retries", 0},     {"page_bytes", 1 << 20}, {"fail_range", -1}};
+	                             {"pause", 1},   {"heavy", 0},   {"retries", 0},     {"page_bytes", 1 << 20}, {"fail_range", -1},
+	                             {"ids", -1},    {"ids_page", 500}, {"ids_latency", 0}, {"ids_fail", -1}, {"ids_heavy", 0}};
 };
 
 struct PagesGlobal : public GlobalTableFunctionState {
@@ -63,6 +64,12 @@ unique_ptr<GlobalTableFunctionState> InitPages(ClientContext &context, TableFunc
 	    nullptr,
 	    nullptr,
 	    static_cast<size_t>(p["page_bytes"])};
+	if (p["ids"] >= 0) { // a listing whose ids are read in ranges of page_rows
+		auto extra = "&latency=" + to_string(p["ids_latency"]) + "&heavy=" + to_string(p["ids_heavy"]) + "&fail=" + to_string(p["ids_fail"]) +
+		             "&throttle=" + to_string(p["throttle"]) + "&pause=" + to_string(p["pause"]);
+		auto rows = bind.extra + (p["fail"] >= 0 ? "&fail=" + to_string(p["fail"]) : "");
+		options.listing = std::make_shared<fake::Listing>(site, bind.site, extra, rows, p["ids"], p["ids_page"], p["page_rows"]);
+	}
 	options.policy.max_retries = p["throttle"] ? 5 : static_cast<int>(p["retries"]);
 	auto result = make_uniq<PagesGlobal>();
 	result->scan = make_uniq<datazoo::http::PagedScan>(context, std::move(options), "Site cannot be reached");

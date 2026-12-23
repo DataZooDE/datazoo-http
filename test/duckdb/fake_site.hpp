@@ -29,7 +29,7 @@ inline std::map<std::string, int64_t> Parameters(const std::string &target) {
 }
 
 struct Site : Transport {
-	std::atomic<int64_t> requests {0}, active {0}, most_active {0}, throttled {0};
+	std::atomic<int64_t> requests {0}, listings {0}, active {0}, most_active {0}, throttled {0};
 	std::atomic<int64_t> held {0}, most_held {0}; // body bytes sent and not used up
 	std::mutex lock;
 	std::set<std::string> seen;
@@ -48,6 +48,7 @@ struct Site : Transport {
 		Attempt Send(const Request &request, const HeaderList &, const Canceller &canceller) override {
 			const auto start = std::chrono::steady_clock::now();
 			site.requests++;
+			site.listings += request.target.compare(0, 5, "/ids?") == 0;
 			Most(site.most_active, ++site.active);
 			auto a = Answer(request, canceller, start);
 			site.active--;
@@ -176,6 +177,42 @@ struct Source : PageSource {
 			held = 0;
 			body = std::string();
 		}
+	}
+};
+
+//! Lists `ids` ids, `limit` for each request, and hands them out as ranges of `batch` rows.
+struct Listing : RangeListing {
+	Site &site;
+	std::string name, extra, batch_extra;
+	int64_t ids, limit, batch;
+	int64_t next = 0, range = 0;
+
+	Listing(Site &site, std::string name, std::string extra, std::string batch_extra, int64_t ids, int64_t limit, int64_t batch)
+	    : site(site), name(std::move(name)), extra(std::move(extra)), batch_extra(std::move(batch_extra)), ids(ids), limit(limit),
+	      batch(batch) {
+	}
+	Request Next() override {
+		return Request::Make("GET", ParseUrl("https://" + name + ".test/ids?from=" + std::to_string(next) + "&limit=" +
+		                                     std::to_string(limit) + "&rows=" + std::to_string(ids) + extra));
+	}
+	PageStep Accept(Response &answer, std::vector<std::unique_ptr<PageSource>> &ranges) override {
+		if (answer.status != 200) {
+			throw duckdb::IOException("Listing: %d at %lld", answer.status, static_cast<long long>(next));
+		}
+		site.held -= static_cast<int64_t>(answer.body.size());
+		const int64_t to = std::stoll(answer.body);
+		for (; next < to; next += batch) {
+			ranges.emplace_back(new Source(site, name, batch_extra, range++, std::min(batch, to - next), batch, 0));
+		}
+		next = to;
+		return to < ids ? PageStep::MORE : PageStep::DONE;
+	}
+	PageStep Failed(const Outcome &outcome) override {
+		if (outcome.attempt.failure == Failure::TOO_LARGE && limit > 1) {
+			limit /= 2;
+			return PageStep::SMALLER_PAGE;
+		}
+		return RangeListing::Failed(outcome);
 	}
 };
 } // namespace fake

@@ -30,6 +30,18 @@ public:
 	virtual void Decode(duckdb::DataChunk &output) = 0;
 };
 
+//! Hands out the ranges while others are read already, if they are not known at the start: a listing of ids that are then
+//! fetched in batches. One thread at a time, and not for long: other threads wait for it.
+class RangeListing {
+public:
+	virtual ~RangeListing() = default;
+	//! As for PageSource.
+	virtual Request Next() = 0;
+	//! Appends the ranges of this page, possibly none, in the order their rows are to come out. DONE: there are no others.
+	virtual PageStep Accept(Response &answer, std::vector<std::unique_ptr<PageSource>> &ranges) = 0;
+	virtual PageStep Failed(const Outcome &outcome);
+};
+
 struct PagedScanOptions {
 	size_t ranges = 1;
 	//! How many ranges have a request at the same time.
@@ -45,6 +57,9 @@ struct PagedScanOptions {
 	std::shared_ptr<const Redactor> redactor;
 	//! The size of a page as far as it is known before the first one arrives.
 	size_t expected_page_bytes = size_t(1) << 20;
+	//! Instead of `ranges` and `open`. Its requests come on top of `streams`, one at a time; the next one goes out when fewer than
+	//! `streams` ranges are left to open. What the ranges hold until then is not counted as memory.
+	std::shared_ptr<RangeListing> listing;
 };
 
 //! A member of the product's global state. On DuckDB 2.0 waiting requests are on DuckDB's async pool and a scan without a page

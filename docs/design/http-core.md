@@ -116,6 +116,14 @@ code sees only pages, so the fetcher can be replaced without touching a product.
 A range belongs to one thread from its first page to its last, and its index is the batch index. `streams` ranges are open at a time:
 those being read plus the next ones, whose first page is fetched ahead.
 
+**Ranges that are not known at the start.** For an API whose best split is a listing of ids that are then fetched in batches, a
+product gives a `RangeListing` instead of a number of ranges. Its pages are fetched like any other, one at a time beside the
+`streams` ranges, and `Accept` appends `PageSource`s. The next listing page goes out while fewer than `streams` ranges are left to
+open, so the listing neither starves the readers nor runs far ahead of them. A range's number is its place in the hand-out order. A
+scan thread that finds no range waits for the listing page like for a page of its own; a page therefore has several waiters. The
+scan ends when the listing is done and all its ranges are read. An error of the listing is raised after the ranges before it have been
+opened.
+
 **Pauses.** `Exchange::Advance` says when to go on. `DueTimer`, one per scan, puts the request back into the queue then, or wakes the
 scan with `async_threads=0`. Its thread starts with the first pause, so most scans never have one, and ends with the scan: no
 process-wide thread to stop on unload or to lose in a fork. While something waits it asks every 10 ms whether the query has been

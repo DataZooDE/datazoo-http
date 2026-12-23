@@ -19,7 +19,8 @@ constexpr milliseconds kAsk {10}; // how often a wait asks whether to stop
 struct Page {
 	explicit Page(size_t charge) : charge(charge) {
 	}
-	bool begun = false; // inline only
+	bool begun = false;           // inline only
+	const void *sender = nullptr; // inline only: the local state whose thread sends the request
 	std::unique_ptr<Exchange> exchange; // used by one thread at a time: the one that runs the task or, inline, the scan's
 
 	std::mutex lock;
@@ -27,7 +28,7 @@ struct Page {
 	bool done = false;
 	Outcome outcome;
 	std::exception_ptr error;
-	std::function<void()> resume;
+	std::vector<std::function<void()>> resume;
 	size_t charge; // what the budget counts for it
 
 	bool Done() {
@@ -40,7 +41,7 @@ struct Page {
 		if (done) {
 			return false;
 		}
-		resume = std::move(callback);
+		resume.push_back(std::move(callback));
 		return true;
 	}
 };
@@ -136,6 +137,9 @@ struct Running {
 PageStep PageSource::Failed(const Outcome &outcome) {
 	throw duckdb::IOException("%s", outcome.attempt.error);
 }
+PageStep RangeListing::Failed(const Outcome &outcome) {
+	throw duckdb::IOException("%s", outcome.attempt.error);
+}
 
 struct PagedScan::Local::Range {
 	std::unique_ptr<PageSource> source;
@@ -156,8 +160,8 @@ public:
 
 	Impl(duckdb::ClientContext &context, PagedScanOptions options_p)
 	    : options(std::move(options_p)), context(context), logger(context.logger), canceller(context, &stop),
-	      budget(context, options.streams, options.expected_page_bytes), announced(options.parts.governor, options.streams),
-	      timer([this] { return canceller.Stopped(); }), tasks(context, options.streams) {
+	      budget(context, options.streams, options.expected_page_bytes), announced(options.parts.governor, AtOnce()),
+	      timer([this] { return canceller.Stopped(); }), tasks(context, AtOnce()) {
 		auto also = options.policy.observe;
 		options.policy.observe = [this, also](const Request &request, const Attempt &attempt) {
 			LogAttempt(*logger, options.redactor.get(), request, attempt);
@@ -184,7 +188,14 @@ public:
 		while (true) {
 			canceller.Check();
 			if (!local.range) {
-				local.range = Claim();
+				PagePtr listed;
+				local.range = Claim(listed);
+				if (listed) {
+					if (!Await(listed, input, local)) {
+						return;
+					}
+					continue;
+				}
 				if (!local.range) {
 					return;
 				}
@@ -209,9 +220,9 @@ public:
 				std::rethrow_exception(range.error);
 			}
 			if (!range.page) {
-				range.page = Ask(range, budget.Take());
+				range.page = Ask(range.source->Next(), budget.Take());
 			}
-			if (!Await(range.page, input)) {
+			if (!Await(range.page, input, local)) {
 				return;
 			}
 			Accept(range);
@@ -221,10 +232,25 @@ public:
 	PagedScanOptions options;
 
 private:
-	//! The next range in order, or null. The ranges after it get their first request.
-	std::unique_ptr<Range> Claim() {
+	size_t AtOnce() const {
+		return options.streams + (options.listing ? 1 : 0);
+	}
+
+	//! The next range in order, or null: there is none, or `listed` has to arrive first. The ranges after it get their first
+	//! request.
+	std::unique_ptr<Range> Claim(PagePtr &listed) {
 		std::lock_guard<std::mutex> guard(lock);
+		ReadListing();
 		if (ahead.empty() && !OpenNext()) {
+			if (listing_error) {
+				std::rethrow_exception(listing_error); // after the ranges before it
+			}
+			if (options.listing && !listing_done) {
+				if (!listing_page) {
+					listing_page = Ask(options.listing->Next(), budget.Take());
+				}
+				listed = listing_page;
+			}
 			return nullptr;
 		}
 		auto range = std::move(ahead.front());
@@ -233,19 +259,60 @@ private:
 		return range;
 	}
 	bool OpenNext() {
-		if (next == options.ranges) {
-			return false;
-		}
 		std::unique_ptr<Range> range(new Range());
+		if (options.listing) {
+			if (listed_ranges.empty()) {
+				return false;
+			}
+			range->source = std::move(listed_ranges.front());
+			listed_ranges.pop_front();
+		} else {
+			if (next == options.ranges) {
+				return false;
+			}
+			range->source = options.open(next);
+		}
 		range->batch = next;
-		range->source = options.open(next);
 		next++;
 		open++;
 		ahead.push_back(std::move(range));
 		return true;
 	}
+	//! Takes the ranges out of a page of the listing that has arrived. Errors wait for Claim.
+	void ReadListing() {
+		if (!listing_page || !listing_page->Done()) {
+			return;
+		}
+		auto page = std::move(listing_page);
+		listing_page = nullptr;
+		try {
+			std::vector<std::unique_ptr<PageSource>> ranges;
+			const auto step = Judge(*options.listing, *page, ranges);
+			for (auto &range : ranges) {
+				listed_ranges.push_back(std::move(range));
+			}
+			listing_done = step == PageStep::DONE;
+		} catch (...) {
+			listing_error = std::current_exception();
+		}
+		budget.Return(page->charge);
+	}
+	void ListAhead() {
+		size_t charge;
+		if (!options.listing || listing_page || listing_done || listing_error || !tasks.Available() ||
+		    listed_ranges.size() >= options.streams || !budget.TryTake(charge)) {
+			return;
+		}
+		try {
+			listing_page = Ask(options.listing->Next(), charge);
+		} catch (...) {
+			listing_error = std::current_exception();
+		}
+	}
 	void OpenAhead() {
-		while (tasks.Available() && open < options.streams && next < options.ranges) {
+		ReadListing();
+		ListAhead();
+		while (tasks.Available() && open < options.streams && (options.listing ? !listed_ranges.empty() : next < options.ranges)) {
 			size_t charge;
 			if (!budget.TryTake(charge)) {
 				return;
@@ -257,19 +324,20 @@ private:
 				return;
 			}
 			AskAhead(*ahead.back(), charge);
+			ListAhead();
 		}
 	}
 
 	void AskAhead(Range &range, size_t charge) {
 		try {
-			range.page = Ask(range, charge);
+			range.page = Ask(range.source->Next(), charge);
 		} catch (...) {
 			range.error = std::current_exception();
 		}
 	}
-	PagePtr Ask(Range &range, size_t charge) {
+	PagePtr Ask(Request request, size_t charge) {
 		auto page = std::make_shared<Page>(charge);
-		page->exchange.reset(new Exchange(options.parts, range.source->Next(), canceller.Get(), options.policy, options.login.get()));
+		page->exchange.reset(new Exchange(options.parts, std::move(request), canceller.Get(), options.policy, options.login.get()));
 		if (tasks.Available()) {
 			Submit(page);
 		}
@@ -322,7 +390,7 @@ private:
 		return true;
 	}
 	void Complete(Page &page, Outcome outcome, std::exception_ptr error) {
-		std::function<void()> resume;
+		std::vector<std::function<void()>> resume;
 		{
 			std::lock_guard<std::mutex> guard(page.lock);
 			if (page.done) {
@@ -335,15 +403,15 @@ private:
 			resume = std::move(page.resume);
 			page.changed.notify_all();
 		}
-		if (resume) {
-			resume(); // not under the lock: the scan may run at once, and even end
+		for (auto &callback : resume) {
+			callback(); // not under the lock: the scan may run at once, and even end
 		}
 	}
 
 	//! True when the page is there; false when the scan is parked until it is.
-	bool Await(const PagePtr &page, duckdb::TableFunctionInput &input) {
+	bool Await(const PagePtr &page, duckdb::TableFunctionInput &input, const Local &local) {
 		const auto resume = ResumeCallback(input);
-		if (!tasks.Available()) {
+		if (!tasks.Available() && Sends(*page, local)) {
 			return AwaitInline(page, resume, input);
 		}
 		if (resume) {
@@ -364,6 +432,14 @@ private:
 			}
 		}
 		return true;
+	}
+	//! Without other threads the first one that needs a page sends its request. Several may need the same page of a listing.
+	bool Sends(Page &page, const Local &local) {
+		std::lock_guard<std::mutex> guard(page.lock);
+		if (!page.sender) {
+			page.sender = &local;
+		}
+		return page.sender == &local;
 	}
 	//! No other thread sends requests, so this one does. Its pauses still go to the timer. So does the moment before the first
 	//! attempt: DuckDB looks whether the query has been dropped only when a scan gives its thread back.
@@ -392,18 +468,24 @@ private:
 		return true;
 	}
 
-	void Accept(Range &range) {
-		auto page = std::move(range.page);
-		range.page = nullptr;
-		if (page->error) {
-			std::rethrow_exception(page->error);
+	//! What the product says about an answer. `out`: the ranges, if it is a page of a listing.
+	template <class SOURCE, class... OUT>
+	PageStep Judge(SOURCE &source, Page &page, OUT &...out) {
+		if (page.error) {
+			std::rethrow_exception(page.error);
 		}
-		auto &attempt = page->outcome.attempt;
+		auto &attempt = page.outcome.attempt;
 		if (attempt.failure == Failure::CANCELLED) {
 			canceller.Check(); // knows why
 			throw duckdb::InterruptException();
 		}
-		const auto step = attempt.Answered() ? range.source->Accept(attempt.response) : range.source->Failed(page->outcome);
+		return attempt.Answered() ? source.Accept(attempt.response, out...) : source.Failed(page.outcome);
+	}
+
+	void Accept(Range &range) {
+		auto page = std::move(range.page);
+		range.page = nullptr;
+		const auto step = Judge(*range.source, *page);
 		range.charge = page->charge;
 		if (step == PageStep::SMALLER_PAGE) {
 			budget.Return(range.charge);
@@ -426,9 +508,13 @@ private:
 	Budget budget;
 	Announced announced;
 
-	std::mutex lock; // for the ranges nobody reads yet
+	std::mutex lock; // for the listing and the ranges nobody reads yet
 	std::deque<std::unique_ptr<Range>> ahead;
 	size_t next = 0, open = 0;
+	PagePtr listing_page; // asked for, not read yet
+	std::deque<std::unique_ptr<PageSource>> listed_ranges;
+	std::exception_ptr listing_error;
+	bool listing_done = false;
 
 	DueTimer timer;
 	TaskRunner tasks;
@@ -455,7 +541,8 @@ PagedScan::~PagedScan() {
 }
 
 duckdb::idx_t PagedScan::MaxThreads() const {
-	return std::max<size_t>(1, std::min(impl->options.ranges, impl->options.streams));
+	auto &options = impl->options;
+	return options.listing ? options.streams : std::max<size_t>(1, std::min(options.ranges, options.streams));
 }
 
 void PagedScan::Read(duckdb::ClientContext &, duckdb::TableFunctionInput &input, Local &local, duckdb::DataChunk &output) {
