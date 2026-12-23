@@ -129,6 +129,7 @@ private:
 	bool finished = false;
 	TimePoint not_before = TimePoint::min();
 	Attempt last;
+	bool refused = false; // the last one: the site did not act on it
 };
 
 //! Seconds or an HTTP date; negative if it is neither.

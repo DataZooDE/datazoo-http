@@ -229,7 +229,7 @@ Exchange::Step Exchange::Advance() {
 	if (canceller.Stopped()) {
 		// what happened to a request that went out before stays known
 		auto stopped = NotSent(Failure::CANCELLED, "cancelled");
-		stopped.sent = last.sent;
+		stopped.sent = refused ? Sent::NO : last.sent;
 		return Finish(std::move(stopped));
 	}
 	const auto now = parts.clock.Now();
@@ -306,6 +306,7 @@ Exchange::Step Exchange::Advance() {
 	}
 	failed_handshakes += a.failure == Failure::TLS;
 	const auto judged = a.Answered() ? policy.Judge(a) : Judgement();
+	refused = judged.verdict == Verdict::REFUSED || (a.Answered() && a.response.status == 401);
 	const auto own = OwnDelay();
 	const auto asked = a.Answered() ? Asked(a, own) : milliseconds(-1);
 	const bool fine = a.Answered() && a.response.status < 500 && judged.verdict == Verdict::FINAL;

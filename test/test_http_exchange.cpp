@@ -243,6 +243,12 @@ TEST_CASE("a user can stop a read in any wait, a write only before it goes out",
 	CHECK(o.attempt.sent == Sent::NO);
 	CHECK(before.site.sent.empty());
 
+	World refused({Answer(429), Answer(200)});
+	refused.canceller.stopped = [&] { return !refused.site.sent.empty(); };
+	o = refused.Run(With(Repeat::NOT_PROCESSED_ONLY));
+	CHECK(o.attempt.failure == Failure::CANCELLED);
+	CHECK(o.attempt.sent == Sent::NO); // the site has said that it did nothing
+
 	World write({Answer(200)});
 	write.canceller.stopped = [] { return false; };
 	write.Run(With(Repeat::NOT_PROCESSED_ONLY));
