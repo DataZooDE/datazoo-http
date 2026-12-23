@@ -193,27 +193,32 @@ Not chosen:
 - **libcurl:** equally fast (CPU, memory, throughput). It cancels and closes better without help, but is one more dependency that
   the stock extensions do not need for this. It would fit behind `Transport` if the fixes below do not hold.
 
-httplib needs five fixes, each with a red test on real sockets first:
+httplib needs five fixes, each with a test on real sockets (`test/transport`) that fails without it:
 
-1. **Same httplib on both lines.** 0.27 in DuckDB 1.5.6 sorts and re-encodes query strings, which breaks signed URLs. There the
-   library ships 0.53.1 in its own namespace. On 2.0.1 the bundled 0.53.1 is used, with `set_path_encode(false)`.
+1. **Same httplib on both lines.** 0.27 in DuckDB 1.5.6 sorts and re-encodes query strings, which breaks signed URLs. On 2.0.1 the
+   bundled 0.53.1 is used, on 1.5.6 our copy of that file, both with `set_path_encode(false)`. On both lines it is compiled into a
+   namespace of its own: it needs other httplib options than DuckDB's own users, and the same inline functions in two versions
+   would be undefined behaviour.
 2. **Cancel by `shutdown` of the socket**, not `Client::stop()`, which waits for a lock held during connect and TLS (4.7 s). The
-   socket belongs to the attempt; a descriptor that was closed and reused must never be shut down.
-3. **SIGPIPE** is held back in the thread that sends, for every request. Otherwise a reset connection can end the host process.
-4. **Closing** shuts the socket down first, so it does not wait for a peer that is gone (up to 60 s).
-5. **Name lookups** run in a thread that may be left behind, and the address is passed to httplib (19.7 s otherwise). The number
-   of such threads is limited. Untested so far.
+   attempt holds a duplicate of the descriptor, so the number cannot come to mean another connection.
+3. **SIGPIPE** is held back in the thread that sends. That thread is ours and blocks all signals, so nothing of the host's changes.
+4. **Closing** is quiet: no TLS end is written and none is waited for (up to 60 s before).
+5. **Name lookups** run in at most 16 threads that may be left behind; the address is passed to httplib (19.7 s otherwise). An
+   address that does not connect is followed by the next one.
 
-Rules: our own search for the system CA file on Linux; connections carry the process id and are never used after a fork; a CI check that
-no `SSL_*` or httplib symbol is exported. About 7 of 9 ms CPU of a new connection is parsing the CA file, so the parsed store is
-shared if httplib allows it.
+Found while building:
 
-    struct Transport {
-        virtual std::unique_ptr<Connection> Open(const Endpoint &, const TlsConfig &, const ProxyConfig &) = 0;
-    };
-    struct Connection {
-        virtual Attempt Send(const Request &, Canceller &) = 0; // status or failure phase, and `sent`
-    };
+- httplib sends a request a second time if the connection closes right after it, also a POST. The second send is refused.
+- It takes a gzip stream that ends too early for a complete one, so the transport unpacks gzip itself.
+- Each request runs on a thread of its own, about 0.1 ms with the round trip on loopback. The caller asks `Canceller` every 10 ms. If a
+  stopped request does not end within 20 ms, the caller leaves; the thread touches the caller's request, sink and source only while
+  the caller is there. Cancelling therefore does not depend on `shutdown` waking up a wait, which systems do differently.
+
+Rules: our own search for the system CA file on Linux; the pool carries the process id, so connections are never used after a fork;
+the parsed trust store is shared by all connections of a transport. Still to do: a CI check that no `SSL_*` or httplib symbol is exported.
+
+The interface is `src/include/datazoo/http/transport.hpp`; the configuration (`TransportConfig`) takes certificates as PEM text, so that
+DuckDB's file system reads the files.
 
 ## What each user needs
 
