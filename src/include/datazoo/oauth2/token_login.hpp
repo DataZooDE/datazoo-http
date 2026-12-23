@@ -9,7 +9,7 @@ namespace oauth2 {
 class TokenLogin : public http::Authenticator {
 public:
 	//! `identity`: see LoginIdentity.
-	TokenLogin(http::Origin origin, std::string identity, TokenStore &store, Grant &grant);
+	TokenLogin(http::Origin origin, std::string identity, TokenStore &store, Grant &grant, Reuse reuse = Reuse());
 	const http::Origin &For() const override;
 	//! Throws LoginError.
 	std::string Authorization(const std::string &rejected, const http::Canceller &canceller) override;
@@ -20,6 +20,7 @@ private:
 	std::string identity;
 	TokenStore &store;
 	Grant &grant;
+	Reuse reuse;
 };
 
 } // namespace oauth2

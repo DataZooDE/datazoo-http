@@ -76,12 +76,14 @@ void TokenStore::Put(Entry &entry, const TokenAnswer &tokens) {
 	entry.tokens.refresh_token = std::move(refresh);
 	// early, so that a token does not end during a request
 	const auto usable = tokens.expires_in > 120 ? tokens.expires_in - 60 : tokens.expires_in / 2;
+	entry.failed = 0;
+	entry.fetched_at = clock.Now();
 	entry.expires = clock.Now() + std::chrono::seconds(usable);
 	entry.expires_unix = clock.UnixSeconds() + usable;
 }
 
 std::string TokenStore::AccessToken(const std::string &identity, const std::string &rejected, const http::Canceller &canceller,
-                                    Grant &grant) {
+                                    Grant &grant, const Reuse &reuse) {
 	uint64_t waited_for = 0;
 	while (true) {
 		uint64_t mine = 0;
@@ -90,10 +92,10 @@ std::string TokenStore::AccessToken(const std::string &identity, const std::stri
 			Guard guard(lock);
 			ForgetParent();
 			auto &entry = Find(identity);
-			if (Fresh(entry) && entry.tokens.access_token != rejected) {
+			if (Fresh(entry) && entry.tokens.access_token != rejected && clock.Now() - entry.fetched_at < reuse.age) {
 				return entry.tokens.access_token;
 			}
-			if (waited_for && entry.failed == waited_for) {
+			if (entry.failed && (entry.failed == waited_for || clock.Now() - entry.failed_at < reuse.failure)) {
 				throw LoginError(entry.problem, entry.text, entry.error);
 			}
 			if (entry.fetch) {
@@ -140,6 +142,7 @@ std::string TokenStore::AccessToken(const std::string &identity, const std::stri
 				entry.fetch = 0;
 				if (!own) {
 					entry.failed = mine;
+					entry.failed_at = clock.Now();
 					entry.problem = e.problem;
 					entry.text = e.what();
 					entry.error = e.error;

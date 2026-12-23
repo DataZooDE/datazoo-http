@@ -214,6 +214,79 @@ TEST_CASE("a failure is shared by those who waited for it, not by later calls", 
 	CHECK(store.AccessToken("a", "", kGoOn, grant) == "t2");
 }
 
+TEST_CASE("a failed login can be remembered for a while", "[oauth2][store]") {
+	FakeClock clock;
+	TokenStore store(256, clock);
+	Counting grant;
+	Reuse reuse;
+	reuse.failure = seconds(30);
+	grant.behave = [](int n) {
+		if (n <= 2) {
+			throw LoginError(LoginProblem::REFUSED, "no " + std::to_string(n));
+		}
+	};
+	auto failure = [&](const std::string &identity) {
+		try {
+			return store.AccessToken(identity, "", kGoOn, grant, reuse);
+		} catch (LoginError &e) {
+			CHECK(e.problem == LoginProblem::REFUSED);
+			return std::string(e.what());
+		}
+	};
+	CHECK(failure("a") == "no 1");
+	clock.now += seconds(29);
+	CHECK(failure("a") == "no 1");
+	CHECK(grant.fetched == 1);
+	CHECK(failure("b") == "no 2"); // each login for itself
+	clock.now += seconds(1);
+	CHECK(failure("a") == "t3");
+	clock.now += seconds(3600);
+	CHECK(failure("a") == "t4"); // an old failure does not come back
+}
+
+TEST_CASE("a cancelled login is not remembered", "[oauth2][store]") {
+	FakeClock clock;
+	TokenStore store(256, clock);
+	Counting grant;
+	Reuse reuse;
+	reuse.failure = seconds(30);
+	grant.behave = [](int n) {
+		if (n == 1) {
+			throw LoginError(LoginProblem::CANCELLED, "cancelled");
+		}
+	};
+	CHECK_THROWS_AS(store.AccessToken("a", "", kGoOn, grant, reuse), LoginError);
+	CHECK(store.AccessToken("a", "", kGoOn, grant, reuse) == "t2");
+}
+
+TEST_CASE("a new login ends the memory of the failed one", "[oauth2][store]") {
+	FakeClock clock;
+	TokenStore store(256, clock);
+	Counting grant;
+	Reuse reuse;
+	reuse.failure = seconds(30);
+	grant.behave = [](int) { throw LoginError(LoginProblem::NEEDS_LOGIN, "no"); };
+	CHECK_THROWS_AS(store.AccessToken("a", "", kGoOn, grant, reuse), LoginError);
+	store.Seed("a", Tokens("seeded", 0));
+	CHECK(store.AccessToken("a", "", kGoOn, grant, reuse) == "seeded");
+	CHECK_THROWS_AS(store.AccessToken("a", "seeded", kGoOn, grant, reuse), LoginError);
+	CHECK(grant.fetched == 2);
+}
+
+TEST_CASE("a caller can ask for a token that is not older than it likes", "[oauth2][store]") {
+	FakeClock clock;
+	TokenStore store(256, clock);
+	Counting grant;
+	Reuse young;
+	young.age = seconds(10);
+	CHECK(store.AccessToken("a", "", kGoOn, grant, young) == "t1");
+	clock.now += seconds(9);
+	CHECK(store.AccessToken("a", "", kGoOn, grant, young) == "t1");
+	clock.now += seconds(1);
+	CHECK(store.AccessToken("a", "", kGoOn, grant) == "t1");
+	CHECK(store.AccessToken("a", "", kGoOn, grant, young) == "t2");
+}
+
 TEST_CASE("if the fetching query is stopped, a waiting one takes over", "[oauth2][store][threads]") {
 	for (int kind = 0; kind < 2; kind++) {
 		TokenStore store;

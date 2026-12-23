@@ -29,6 +29,12 @@ public:
 	}
 };
 
+//! What a caller accepts instead of asking the site again. The default: a token until it ends, a failure never.
+struct Reuse {
+	std::chrono::milliseconds failure {0};              // a login that failed is not tried again so soon; its error is repeated
+	http::TimePoint::duration age = http::TimePoint::duration::max(); // of a token since it was fetched
+};
+
 class TokenStore {
 public:
 	//! `process`: the id of this process; for tests. After a fork the child keeps the tokens, but not the fetches of threads it does
@@ -37,7 +43,8 @@ public:
 
 	//! A usable access token. One thread per login fetches it, a minute before the old one ends; the others wait and share its
 	//! failure, unless that thread was only cancelled. `rejected`: the token a site has just refused, or empty.
-	std::string AccessToken(const std::string &identity, const std::string &rejected, const http::Canceller &canceller, Grant &grant);
+	std::string AccessToken(const std::string &identity, const std::string &rejected, const http::Canceller &canceller, Grant &grant,
+	                        const Reuse &reuse = Reuse());
 
 	//! After a login. A fetch still under way for the old tokens no longer counts.
 	void Seed(const std::string &identity, const TokenAnswer &tokens);
@@ -58,6 +65,7 @@ private:
 		http::TimePoint used;
 		uint64_t fetch = 0;       // number of the fetch under way, 0: none
 		uint64_t failed = 0;      // number of the last fetch that failed for everybody
+		http::TimePoint failed_at, fetched_at;
 		LoginProblem problem = LoginProblem::UNAVAILABLE;
 		std::string text;
 		OAuthError error;
