@@ -129,7 +129,7 @@ if(DATAZOO_OAUTH2_HAS_PARENT)
             "-framework ApplicationServices"
         )
     elseif(WIN32)
-        target_link_libraries(datazoo_oauth2 PUBLIC shell32)
+        target_link_libraries(datazoo_oauth2 PUBLIC shell32 ws2_32)
     endif()
 
     # DuckDB installs and EXPORTS the consuming extension target. CMake refuses
@@ -268,8 +268,8 @@ if(Catch2_FOUND)
                 "-framework ApplicationServices"
             )
         elseif(WIN32)
-            # ShellExecute* lives in shell32.
-            target_link_libraries(datazoo_oauth2_unit_tests PRIVATE shell32)
+            # ShellExecute* lives in shell32, the sockets of the loopback listener in ws2_32.
+            target_link_libraries(datazoo_oauth2_unit_tests PRIVATE shell32 ws2_32)
         endif()
 
         set_target_properties(datazoo_oauth2_unit_tests PROPERTIES

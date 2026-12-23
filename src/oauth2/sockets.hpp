@@ -2,6 +2,7 @@
 // All platform code of the loopback listener. Non-blocking, never inherited by a child program, never raises SIGPIPE.
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace datazoo {
@@ -38,9 +39,9 @@ public:
 	}
 	void Close();
 
-	enum class Bind { OK, NO_SUCH_ADDRESS, FAILED };
-	//! Listens on 127.0.0.1 or ::1, alone. `port` 0 is replaced by the one the system chose.
-	static Bind Listen(bool ipv6, int &port, Socket &out);
+	enum class Bind { OK, NO_SUCH_ADDRESS, IN_USE, FAILED };
+	//! Listens on 127.0.0.1 or ::1, alone. `port` 0 is replaced by the one the system chose. `error` for FAILED.
+	static Bind Listen(bool ipv6, int &port, Socket &out, std::string &error);
 	//! None if nobody is waiting, or if there is an error.
 	Socket Accept() const;
 	//! Bytes read; 0: nothing there yet; -1: closed or broken.
