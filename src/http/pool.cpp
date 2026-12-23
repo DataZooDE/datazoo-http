@@ -6,6 +6,17 @@
 #include <unistd.h>
 #endif
 
+#if defined(__SANITIZE_ADDRESS__)
+#define DATAZOO_LEAK_CHECK
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define DATAZOO_LEAK_CHECK
+#endif
+#endif
+#ifdef DATAZOO_LEAK_CHECK
+#include <sanitizer/lsan_interface.h>
+#endif
+
 namespace datazoo {
 namespace http {
 
@@ -35,7 +46,12 @@ void ConnectionPool::ForgetParent() {
 	owner = now;
 	for (auto &list : idle) {
 		for (auto &entry : list.second) {
-			entry.lease.connection.release(); // leaked on purpose: closing it would end the parent's TLS session
+			auto parents = entry.lease.connection.release(); // leaked on purpose: closing it would end the parent's TLS session
+#ifdef DATAZOO_LEAK_CHECK
+			__lsan_ignore_object(parents);
+#else
+			(void)parents;
+#endif
 		}
 	}
 	idle.clear();
