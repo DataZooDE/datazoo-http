@@ -204,10 +204,11 @@ struct Client {
 	}
 
 	//! OpenSSL's callback of the connection. After a failed write OpenSSL refuses to read, too, but the site may have said why it closes
-	//! the connection. So the failure is told as "not now": httplib finds the connection closed and gives up by itself.
+	//! the connection. So the failure is told as "not now, for a special reason": then the session stays usable, and httplib gives up.
+	//! With "not now" alone it would write 1000 times more, which takes 12 s on Windows.
 	static long Written(BIO *bio, int what, const char *, size_t, int, long, int result, size_t *) {
-		if (what == (BIO_CB_WRITE | BIO_CB_RETURN) && result <= 0) {
-			BIO_set_retry_write(bio);
+		if (what == (BIO_CB_WRITE | BIO_CB_RETURN) && result <= 0 && !BIO_should_retry(bio)) {
+			BIO_set_retry_special(bio);
 		}
 		return result;
 	}
