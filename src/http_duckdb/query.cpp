@@ -89,6 +89,7 @@ void LogAttempt(duckdb::Logger &logger, const Redactor *redactor, const Request 
 		const auto now = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch());
 		const auto took = std::chrono::duration_cast<std::chrono::microseconds>(attempt.took);
 		const auto no_headers = Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, {}, {});
+		const uint64_t length = request.body_source ? request.body_source_bytes : request.body.size();
 		// the fields of HTTPLogType::GetLogType, so that parse_duckdb_logs('HTTP') reads the entry
 		duckdb::child_list_t<Value> sent = {
 		    {"type", Value(request.method)},
@@ -99,7 +100,7 @@ void LogAttempt(duckdb::Logger &logger, const Redactor *redactor, const Request 
 #if DATAZOO_HTTP_DUCKDB_2
 		    {"duration_us", Value::BIGINT(took.count())},
 #endif
-		    {"request_body_length", request.body.empty() ? Value(LogicalType::UBIGINT) : Value::UBIGINT(request.body.size())}};
+		    {"request_body_length", length ? Value::UBIGINT(length) : Value(LogicalType::UBIGINT)}};
 		duckdb::child_list_t<Value> received = {{"status", attempt.response.status ? StatusName(attempt.response.status) : Value()},
 		                                        {"reason", clean(attempt.error)},
 		                                        {"headers", no_headers}};

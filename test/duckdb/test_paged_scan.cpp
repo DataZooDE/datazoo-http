@@ -3,6 +3,7 @@
 
 #include "datazoo/http_duckdb/query.hpp"
 
+#include "duckdb/logging/logger.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #if DATAZOO_HTTP_DUCKDB_2
 #include "duckdb/main/query_result_stream.hpp"
@@ -370,6 +371,22 @@ TEST_CASE("requests are in DuckDB's log, without the values of the query", "[sca
 	          "throttle=redacted&pause=redacted&heavy=redacted&token=redacted\n");
 	CHECK(db.Rows("SELECT response.status, count(*) FROM duckdb_logs_parsed('HTTP') GROUP BY ALL ORDER BY ALL") ==
 	      "OK_200,2\nTooManyRequests_429,1\n");
+}
+
+TEST_CASE("the log knows the length of a body, wherever it comes from", "[log]") {
+	Db db;
+	db.Do("CALL enable_logging('HTTP')");
+	auto &logger = duckdb::Logger::Get(*db.db.instance);
+	auto request = Request::Make("PUT", ParseUrl("https://files.test/a?key=sEcReT"));
+	LogAttempt(logger, nullptr, request, Attempt());
+	request.body = "12345";
+	LogAttempt(logger, nullptr, request, Attempt());
+	request.body.clear();
+	request.body_source = [](uint64_t, char *, size_t) { return size_t(0); };
+	request.body_source_bytes = 7000000;
+	LogAttempt(logger, nullptr, request, Attempt());
+	CHECK(db.Rows("SELECT request.request_body_length FROM duckdb_logs_parsed('HTTP') ORDER BY ALL NULLS FIRST") ==
+	      "NULL\n5\n7000000\n");
 }
 
 TEST_CASE("ranges handed out by a listing come in the order of the listing", "[scan][listing]") {
