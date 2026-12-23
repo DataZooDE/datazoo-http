@@ -19,8 +19,9 @@ using site::Site;
 using std::chrono::milliseconds;
 using std::chrono::steady_clock;
 
-//! ThreadSanitizer and AddressSanitizer make everything slower; what is promised to users is 50 ms.
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+//! What is promised to users is 50 ms, and checked on Linux. Sanitizers make everything slower, and macOS and Windows are
+//! tested on shared CI machines only.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) || defined(__APPLE__) || defined(_WIN32)
 constexpr int kPromptly = 400;
 #elif defined(__has_feature)
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)

@@ -327,6 +327,9 @@ private:
 			}
 			const int on = 1;
 			setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&on), sizeof(on));
+#ifdef SO_NOSIGPIPE // macOS: a SIGPIPE goes to the process, so blocking it in the site's threads is not enough
+			setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+#endif
 			open.push_back(s);
 			connections++;
 			threads.push_back(datazoo::http::StartWorker([this, s] {

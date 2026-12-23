@@ -127,8 +127,8 @@ public:
 		}
 	}
 	//! `out` returns false to stop. False if it did, or if this is not gzip.
-	template <class OUT>
-	bool Feed(const char *data, size_t size, OUT &&out) {
+	template <class RECEIVER>
+	bool Feed(const char *data, size_t size, RECEIVER &&out) {
 		if (!started && inflateInit2(&z, 15 + 16) != Z_OK) {
 			return false;
 		}

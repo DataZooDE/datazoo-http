@@ -469,8 +469,8 @@ private:
 	}
 
 	//! What the product says about an answer. `out`: the ranges, if it is a page of a listing.
-	template <class SOURCE, class... OUT>
-	PageStep Judge(SOURCE &source, Page &page, OUT &...out) {
+	template <class SOURCE, class... RANGES>
+	PageStep Judge(SOURCE &source, Page &page, RANGES &...out) {
 		if (page.error) {
 			std::rethrow_exception(page.error);
 		}

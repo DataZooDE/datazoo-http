@@ -11,6 +11,8 @@
 namespace datazoo {
 namespace http {
 
+// On macOS a SIGPIPE goes to the whole process, so there the sockets are told to raise none (SO_NOSIGPIPE).
+
 //! Throws std::system_error if there is no thread to be had.
 template <class F>
 std::thread StartWorker(F &&work) {
