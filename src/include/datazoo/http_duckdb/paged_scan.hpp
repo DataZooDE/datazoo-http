@@ -66,7 +66,7 @@ struct PagedScanOptions {
 };
 
 //! A member of the product's global state. On DuckDB 2.0 waiting requests are on DuckDB's async pool and a scan without a page
-//! gives its thread back; on 1.5 the regular workers read ahead and a waiting scan helps them.
+//! gives its thread back; on 1.5 they are on threads of the scan, at most one for each stream, and a scan without a page waits.
 class PagedScan {
 public:
 	//! A member of the product's local state.

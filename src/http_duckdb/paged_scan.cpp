@@ -423,9 +423,6 @@ private:
 		}
 		while (!page->Done()) {
 			canceller.Check();
-			if (tasks.Help()) {
-				continue;
-			}
 			std::unique_lock<std::mutex> guard(page->lock);
 			if (!page->done) {
 				page->changed.wait_for(guard, kAsk);
