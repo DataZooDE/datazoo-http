@@ -42,11 +42,19 @@ private:
 	uint32_t window = 0;
 	uint32_t in_flight = 0;
 	uint32_t successes = 0;
+	uint32_t cuts = 0;       // lately; every one makes the way back longer
+	int64_t calm_since = 0;  // since the last cut and its pause, or since one was forgiven
+	uint32_t peak = 0, previous_peak = 0; // requests in flight, in this and the last span of time
+	int64_t span_start = 0;
 	uint32_t throttles = 0; // in a row, for the backoff without Retry-After
 	uint64_t epoch = 0;     // raised by every cut
 	bool throttled = false; // the window comes from a 429 or 503, not from slow answers
-	int64_t changed_at = 0; // the window, for its recovery by time
+	int64_t changed_at = 0; // the window, for its recovery by time; not before a pause is over
 
+	void CutTo(uint32_t streams, int64_t now);
+	//! Forgets what is long ago.
+	void Age(int64_t now);
+	uint32_t SuccessesPerStream() const;
 	//! One more stream, or no window any more.
 	void Grow(int64_t now);
 	int64_t not_before = INT64_MIN;

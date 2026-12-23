@@ -83,7 +83,25 @@ sends 0 while it is still busy. `jitter` spreads the own delays, for many proces
 
 ### Governor
 
-ServiceNow's state machine, unchanged (AIMD window, `Retry-After`, epochs, slow answers). New: `TryAcquire` is called before
+A window of requests in flight per site (additive increase, multiplicative decrease), with `Retry-After`, epochs and slow answers:
+
+- **Cut.** A throttled answer halves the most requests that were in flight in the last 10 to 20 s. The number at that moment says little:
+  the answer may find the one request that is left, or the first of many. One burst of refusals counts once.
+- **Way back.** After the first cut every success adds a stream, so the window doubles with every round of answers. Every further cut makes
+  that four times slower: 1, 4, 16, 64, 256, 1024 successes for one stream more. A minute without a cut, not counting the pause, undoes one
+  step. A site that keeps refusing is therefore asked too much about once or twice a minute, and a single 429 costs little more than its pause.
+- **By time** the window grows by one a minute, for a site whose answers do not come. A pause does not count.
+- **Slow answers** halve the streams without a pause and start at the fourth step: such a site is at its limit.
+
+In a simulation (16 streams wanted, answers after 100 ms, ten minutes once settled), against the rule before it (half of the number at that
+moment, 50 successes a stream):
+
+| The site allows | Answers, before | after | Refusals, before | after |
+|---|---|---|---|---|
+| 8 at once | 28533 | 30179 | 109 | 9 |
+| 50 a second | 19181 | 21070 | 178 | 17 |
+
+New: `TryAcquire` is called before
 a task is put on a thread, and a pause is a due time at which the request is submitted, never a sleep inside a task: with two
 pool threads, sleeping tasks delayed an unrelated scan from 0.1 s to 5.9 s. Limits are per site and per extension in a process: each
 extension has its own copy of this library.

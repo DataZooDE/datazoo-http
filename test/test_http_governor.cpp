@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include "datazoo/http/governor.hpp"
 
+#include <map>
 #include <random>
 #include <vector>
 
@@ -122,7 +123,7 @@ TEST_CASE("without Retry-After the pause doubles with every throttle in a row", 
 	CHECK(wait == 500);
 }
 
-TEST_CASE("50 successes add one stream, until the window is no limit any more", "[governor]") {
+TEST_CASE("after a first throttle every success adds a stream, until the window is no limit any more", "[governor]") {
 	Governor g;
 	g.AddScan(4);
 	auto held = Fill(g, 0);
@@ -130,21 +131,162 @@ TEST_CASE("50 successes add one stream, until the window is no limit any more", 
 		g.Release(p, Outcome::THROTTLED, 0, 0);
 	}
 	REQUIRE(g.Limit() == 2);
-	auto succeed = [&](int n) {
-		Governor::Permit p;
-		int64_t wait;
-		for (int i = 0; i < n; i++) {
-			REQUIRE(g.TryAcquire(1, p, wait));
-			g.Release(p, Outcome::SUCCESS, 1);
-		}
-	};
-	succeed(49);
-	CHECK(g.Limit() == 2);
-	succeed(1);
+	auto next = Fill(g, 1);
+	REQUIRE(next.size() == 2);
+	g.Release(next[0], Outcome::SUCCESS, 1);
 	CHECK(g.Limit() == 3);
-	succeed(50);
+	g.Release(next[1], Outcome::SUCCESS, 1);
 	CHECK(g.Limit() == 4);
 	CHECK(g.Window() == 0); // recovered
+}
+
+TEST_CASE("every further throttle makes the way back four times as long, and a calm minute undoes one", "[governor]") {
+	Governor g;
+	g.AddScan(100);
+	int64_t now = 0;
+	//! How many successes the next stream takes.
+	auto next_stream = [&] {
+		const auto before = g.Limit();
+		int n = 0;
+		while (g.Limit() == before && n < 5000) {
+			Governor::Permit p;
+			int64_t wait;
+			REQUIRE(g.TryAcquire(now, p, wait));
+			g.Release(p, Outcome::SUCCESS, now);
+			n++;
+		}
+		return n;
+	};
+	auto throttle = [&] {
+		Governor::Permit p;
+		int64_t wait;
+		REQUIRE(g.TryAcquire(now, p, wait));
+		g.Release(p, Outcome::THROTTLED, now, 0);
+	};
+	for (int expected : {1, 4, 16, 64, 256, 1024, 1024}) {
+		throttle();
+		CHECK(next_stream() == expected);
+	}
+	auto calm = [&](int64_t time) {
+		now += time;
+		Governor::Permit p;
+		int64_t wait;
+		REQUIRE(g.TryAcquire(now, p, wait)); // also a stream for the time that went by
+		g.Release(p, Outcome::OTHER, now);
+	};
+	calm(60000);
+	CHECK(next_stream() == 256);
+	calm(60000);
+	CHECK(next_stream() == 64);
+	calm(10 * 60000);
+	CHECK(next_stream() == 1);
+}
+
+TEST_CASE("a throttle that finds one request in flight halves what was in flight just before", "[governor]") {
+	Governor g;
+	g.AddScan(16);
+	auto held = Fill(g, 0);
+	REQUIRE(held.size() == 16);
+	for (size_t i = 1; i < held.size(); i++) {
+		g.Release(held[i], Outcome::SUCCESS, 100);
+	}
+	SECTION("a moment later") {
+		g.Release(held[0], Outcome::THROTTLED, 200, 0);
+		CHECK(g.Limit() == 8);
+	}
+	SECTION("much later, when that says nothing any more") {
+		Governor::Permit p;
+		int64_t wait;
+		for (int64_t now = 5000; now < 60000; now += 5000) {
+			REQUIRE(g.TryAcquire(now, p, wait));
+			g.Release(p, Outcome::SUCCESS, now);
+		}
+		g.Release(held[0], Outcome::THROTTLED, 60000, 0);
+		CHECK(g.Limit() == 1);
+	}
+}
+
+TEST_CASE("a pause is no time to recover in", "[governor]") {
+	Governor g;
+	g.AddScan(8);
+	auto held = Fill(g, 0);
+	for (auto &p : held) {
+		g.Release(p, Outcome::THROTTLED, 0, 300000);
+	}
+	CHECK(Fill(g, 300000).size() == 4);
+}
+
+namespace {
+//! A scan with work without end against a site that answers after 100 ms.
+struct Load {
+	Governor g;
+	std::multimap<int64_t, std::pair<Governor::Permit, bool>> out; // when it is answered, and whether with a 429
+	int64_t now = 0;
+	int answers = 0, throttled = 0;
+
+	//! `refuse(in_flight, now)`: decides when a request arrives.
+	template <class F>
+	void Run(int64_t until, F &&refuse) {
+		for (; now < until; now += 10) {
+			while (!out.empty() && out.begin()->first <= now) {
+				auto a = out.begin()->second;
+				out.erase(out.begin());
+				(a.second ? throttled : answers)++;
+				g.Release(a.first, a.second ? Outcome::THROTTLED : Outcome::SUCCESS, now, a.second ? 1000 : -1);
+			}
+			Governor::Permit p;
+			int64_t wait;
+			while (g.TryAcquire(now, p, wait)) {
+				const bool no = refuse(g.InFlight(), now);
+				out.emplace(now + (no ? 10 : 100), std::make_pair(p, no));
+			}
+		}
+	}
+};
+} // namespace
+
+TEST_CASE("one throttle costs a scan about its pause", "[governor][time]") {
+	Load load;
+	load.g.AddScan(16);
+	bool once = false;
+	// The first request is refused while it is alone: nothing is known about how many are fine.
+	load.Run(3000, [&](uint32_t in_flight, int64_t) { return in_flight == 1 && !once && (once = true); });
+	INFO(load.answers);
+	CHECK(load.throttled == 1);
+	CHECK(load.answers >= 200); // 480 without the throttle, and 160 of these fall into its pause
+}
+
+TEST_CASE("a site that allows fewer requests than a scan wants is not asked too much again and again", "[governor][time]") {
+	SECTION("so many at once") {
+		Load load;
+		load.g.AddScan(16);
+		auto more_than_eight = [](uint32_t in_flight, int64_t) { return in_flight > 8; };
+		load.Run(600000, more_than_eight);
+		const auto answers = load.answers, throttled = load.throttled;
+		load.Run(1200000, more_than_eight);
+		INFO(answers << " then " << load.answers - answers << ", throttled " << throttled << " then " << load.throttled - throttled);
+		CHECK(load.throttled - throttled <= 30); // in ten minutes
+		CHECK(load.answers - answers >= 24000);  // of 48000 at best
+	}
+	SECTION("so many in a time") {
+		Load load;
+		load.g.AddScan(16);
+		int64_t second = -1;
+		int in_second = 0;
+		auto fifty_a_second = [&](uint32_t, int64_t now) {
+			if (now / 1000 != second) {
+				second = now / 1000;
+				in_second = 0;
+			}
+			return ++in_second > 50;
+		};
+		load.Run(600000, fifty_a_second);
+		const auto answers = load.answers, throttled = load.throttled;
+		load.Run(1200000, fifty_a_second);
+		INFO(answers << " then " << load.answers - answers << ", throttled " << throttled << " then " << load.throttled - throttled);
+		CHECK(load.throttled - throttled <= 60);
+		CHECK(load.answers - answers >= 15000); // of 30000 at best
+	}
 }
 
 TEST_CASE("successes sent before a cut do not count, and a throttle starts the count again", "[governor]") {

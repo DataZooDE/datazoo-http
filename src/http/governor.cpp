@@ -6,7 +6,10 @@ namespace datazoo {
 namespace http {
 
 namespace {
-constexpr uint32_t kSuccessesPerStream = 50;
+constexpr uint32_t kMostCuts = 6;      // 4^5 successes for one stream more
+constexpr uint32_t kCutsWhenSlow = 4;  // slow answers show a site at its limit, so that is no place to hurry back to
+constexpr int64_t kCalmMs = 60000;     // undoes one cut
+constexpr int64_t kSpanMs = 10000;     // the peak of requests in flight is that of one or two of these
 constexpr int64_t kFirstPause = 500;
 constexpr int64_t kLongestPause = 30000;
 constexpr int64_t kGrowMs = 60000; // a window grows by one this often, also without requests: a throttle gets old
@@ -34,6 +37,7 @@ bool Governor::TryAcquire(int64_t now, Permit &permit, int64_t &wait_ms, bool br
 		wait_ms = not_before - now;
 		return false;
 	}
+	Age(now);
 	while (window != 0 && now - changed_at >= kGrowMs) {
 		Grow(changed_at + kGrowMs);
 	}
@@ -42,8 +46,33 @@ bool Governor::TryAcquire(int64_t now, Permit &permit, int64_t &wait_ms, bool br
 		return false;
 	}
 	in_flight++;
+	peak = std::max(peak, in_flight);
 	permit.epoch = epoch;
 	return true;
+}
+
+void Governor::Age(int64_t now) {
+	while (cuts > 0 && now - calm_since >= kCalmMs) {
+		cuts--;
+		calm_since += kCalmMs;
+	}
+	if (now - span_start >= kSpanMs) {
+		previous_peak = now - span_start < 2 * kSpanMs ? peak : 0;
+		peak = in_flight;
+		span_start = now;
+	}
+}
+
+uint32_t Governor::SuccessesPerStream() const {
+	return cuts < 2 ? 1 : 1u << (2 * (cuts - 1));
+}
+
+void Governor::CutTo(uint32_t streams, int64_t now) {
+	window = std::max<uint32_t>(1, streams);
+	epoch++;
+	successes = 0;
+	changed_at = calm_since = now;
+	peak = previous_peak = 0;
 }
 
 void Governor::Grow(int64_t now) {
@@ -60,23 +89,19 @@ void Governor::Slow(const Permit &permit, int64_t now) {
 	if (permit.epoch != epoch || Limit() < 2) {
 		return;
 	}
-	window = Limit() / 2;
-	changed_at = now;
-	epoch++;
-	successes = 0;
+	CutTo(Limit() / 2, now);
+	cuts = std::max(cuts, kCutsWhenSlow);
 }
 
 void Governor::Release(const Permit &permit, Outcome outcome, int64_t now, int64_t retry_after_ms) {
-	const auto sent = in_flight;
+	Age(now);
 	in_flight--;
 	if (outcome == Outcome::THROTTLED) {
 		if (permit.epoch == epoch) {
-			window = std::max<uint32_t>(1, std::min(Limit(), sent) / 2);
-			epoch++;
-			successes = 0;
+			CutTo(std::min(Limit(), std::max(peak, previous_peak)) / 2, now);
+			cuts = std::min(cuts + 1, kMostCuts);
 			throttles++;
 			throttled = true;
-			changed_at = now;
 		}
 		// also an answer from before the cut may name a longer pause; it never shortens one
 		int64_t pause = retry_after_ms;
@@ -88,13 +113,15 @@ void Governor::Release(const Permit &permit, Outcome outcome, int64_t now, int64
 			pause = std::min(pause, kLongestPause);
 		}
 		not_before = std::max(not_before, now + pause);
+		changed_at = std::max(changed_at, not_before);
+		calm_since = std::max(calm_since, not_before);
 		return;
 	}
 	if (outcome != Outcome::SUCCESS || permit.epoch != epoch) {
 		return;
 	}
 	throttles = 0;
-	if (window != 0 && ++successes >= kSuccessesPerStream) {
+	if (window != 0 && ++successes >= SuccessesPerStream()) {
 		Grow(now);
 	}
 }
