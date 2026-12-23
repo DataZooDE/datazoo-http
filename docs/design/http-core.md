@@ -168,12 +168,46 @@ a lifetime of its own. It fits behind `Fetcher` if measurements on real scans as
 
 ## datazoo_oauth2
 
-- `TokenStore`: tokens per login identity (a hash over provider, site, client, login, certificate); one refresh at a time,
-  others wait; bounded.
-- `RefreshGrant`: rotation, spent tokens, lost answers ("needs a new login"), from ServiceNow's client.
-- Products describe their provider as data: endpoints, whether PKCE is used, extra parameters, form or JSON token requests.
-- One strict loopback listener replaces the two existing ones.
-- The secret write-back after a statement stays in the DuckDB-coupled part.
+Namespace `datazoo::oauth2`, without DuckDB. The older classes (`erpl_web`) stay beside it until the products have moved.
+
+| Type | Responsibility | Not its job |
+|---|---|---|
+| `Provider`, `Client` | endpoints, client authentication, PKCE, form or JSON, extra parameters: data | code per provider |
+| `TokenStore` | tokens per login identity, one fetch at a time, spent refresh tokens | how a token is fetched, where it is stored for good |
+| `RefreshGrant`, `ClientCredentialsGrant`, `ExchangeCode` | the token requests, what may be sent again, what an answer means | the wording for the user |
+| `TokenLogin` | the `Authenticator` on top, bound to its `Origin` | |
+| `LoopbackListener` | the redirect at the end of a browser login | opening the browser |
+
+A login that fails is a `LoginError` with a `LoginProblem`; the product turns that into its own text and advice. Identities are a SHA-256
+over provider, site, client, scope, login and certificate. The write-back of secrets after a statement stays in the DuckDB-coupled part:
+it gets each new refresh token through `Grant::Rotated`, in order.
+
+**What a refresh may do.** A site that rotates refresh tokens can take a second use for a theft and end the login. So:
+
+| Event | What happens |
+|---|---|
+| before the request | the token is marked as spent (as a hash); a fork or a thread that dies cannot lead to a second use |
+| not sent, or 429 | sent again |
+| other 3xx or 4xx | the site did not act: the token is good again, the call fails |
+| `invalid_grant` | the product's storage is read once more, for a token that another process has renewed; else a new login |
+| no answer, half an answer, or 5xx | perhaps used, and the new token lost: a new login |
+| the query is stopped | before sending: at once. After: the answer is awaited, up to `TokenAccess::timeout` |
+
+`Provider::refresh_tokens_rotate = false`, for a site that is known to keep its refresh tokens, makes a refresh repeatable like a read,
+and an outage then never costs the login. Before every refresh the product's storage is asked: a token in it that this process never sent
+comes from another process and is newer than the own one.
+
+**Waiting** threads poll every 10 ms instead of using a condition variable: they can be cancelled, and a forked child inherits no waiters.
+They share a failure of the fetch they waited for, but one of them takes over if the fetching query was only stopped.
+
+**Texts.** Only registered error codes are repeated. A description loses everything that shares 8 characters in a row with a secret of
+the request, because a site may echo a part of a token.
+
+**The listener** has no thread and no HTTP library: `Wait` serves all connections with non-blocking sockets, so a silent one holds up
+nobody. It checks the `Host` header, the exact path and method, and answers with fixed pages. `localhost` means both 127.0.0.1 and [::1],
+where the computer has it; otherwise another program could listen on the second address and receive the code.
+
+Left to the products for now: the device code grant, JWT bearer and token exchange. They fit behind `Grant`.
 
 ## Compatibility
 
