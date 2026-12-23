@@ -177,9 +177,6 @@ TEST_CASE("the next page is fetched while one is decoded", "[scan][time]") {
 }
 
 TEST_CASE("ranges are fetched side by side on one thread", "[scan][time]") {
-	if (!kAsync) {
-		SKIP("DuckDB 1.5 has no threads beside the workers");
-	}
 	Db db(1, 8);
 	const auto ms = Millis([&] { db.Do("SELECT count(*) FROM " + Pages(Name(), "ranges=8, rows=100, latency=100, streams=8")); });
 	CHECK(ms < 400); // one after the other: 800
@@ -287,6 +284,21 @@ TEST_CASE("a LIMIT stops early", "[scan][stop]") {
 	CHECK(Site(site).active == 0);
 }
 
+TEST_CASE("a LIMIT does not wait for a page that is only read ahead", "[scan][stop]") {
+	for (int threads : {1, 4}) { // with one, no other thread can happen to take the slow request
+		for (std::string how : {"ranges=8", "ids=2000, ids_page=200, ids_latency=3000"}) {
+			Db db(threads, 4);
+			const auto site = Name();
+			INFO(threads << " threads, " << how);
+			std::string rows;
+			const auto ms = Millis([&] { rows = db.Rows("FROM " + Pages(site, how + ", latency=3000, first=1") + " LIMIT 2"); });
+			CHECK(rows == "0,0\n0,1\n");
+			CHECK(ms < 1000);
+			CHECK(Site(site).active == 0);
+		}
+	}
+}
+
 TEST_CASE("a pause holds up neither another site nor a computation", "[scan][pause]") {
 	if (!kAsync) {
 		SKIP("DuckDB 1.5: a waiting scan keeps its thread");
@@ -369,7 +381,7 @@ TEST_CASE("requests are in DuckDB's log, without the values of the query", "[sca
 	CHECK(db.Rows("SELECT DISTINCT request.type, request.url FROM duckdb_logs_parsed('HTTP')") ==
 	      "GET,https://" + site +
 	          ".test/items?range=redacted&from=redacted&limit=redacted&rows=redacted&latency=redacted&pad=redacted&drop=redacted&"
-	          "throttle=redacted&pause=redacted&heavy=redacted&token=redacted\n");
+	          "throttle=redacted&pause=redacted&heavy=redacted&first=redacted&token=redacted\n");
 	CHECK(db.Rows("SELECT response.status, count(*) FROM duckdb_logs_parsed('HTTP') GROUP BY ALL ORDER BY ALL") ==
 	      "OK_200,2\nTooManyRequests_429,1\n");
 }
@@ -428,9 +440,6 @@ TEST_CASE("a listing without ids, and one in smaller pages", "[scan][listing]") 
 }
 
 TEST_CASE("ranges are read while the listing goes on", "[scan][listing][time]") {
-	if (!kAsync) {
-		SKIP("DuckDB 1.5 has no threads beside the workers");
-	}
 	Db db(1, 8);
 	// 10 listing pages of 30 ms, 40 batches of 30 ms, 4 at a time; one after the other: 1500, listing first: 600
 	const auto ms = Millis([&] {

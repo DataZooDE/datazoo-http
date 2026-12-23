@@ -163,8 +163,12 @@ code sees only pages, so the fetcher can be replaced without touching a product.
   tasks; the request wakes it when it is done. (The spike used a bare `TaskExecutor`, which the queue wraps.)
 - **Not one `AsyncResult` task per page**, the obvious way: it was no faster than waiting synchronously, and dropping a result
   hung for the rest of the request (4.7 s against 3 ms).
-- **DuckDB 1.5.6:** no async pool and no way to park. The same source is read ahead on the regular workers, and the scan thread
-  helps to run requests while it waits.
+- **DuckDB 1.5.6:** no async pool, and nothing that wakes a parked scan before its tasks end. Requests run on threads of the scan,
+  at most one for each stream and one for the listing, started when they are needed. A scan thread without a page waits.
+  - Not on the regular workers, as at first. A waiting scan holds a worker and so had to help run requests, any that was queued. With
+    `LIMIT` it often got one that was only read ahead, and the rows that were already there waited for it (6 s in the first product).
+  - Helping only with the page the scan waits for ends that too, but a listing of ids on 2 threads with one scan task then took
+    4.9 s instead of 2.8 s.
 - **No parking** (`interrupt_state` missing, synchronous mode): the scan thread waits for the page.
 - **`async_threads=0`:** the scan thread sends the request itself. It gives its thread back once before each page, because DuckDB
   notices a dropped result only then (4.3 s against 30 ms in the test), and for each pause.
@@ -212,15 +216,17 @@ Lifetime, each rule from a failure seen in the spike or in DuckDB's source:
 Limits to know:
 
 - The pool adds threads but does not isolate waits: idle regular threads take async tasks too.
-- A `LIMIT` satisfied elsewhere in the plan still waits for the request in flight. DuckDB gives no signal for it.
+- A `LIMIT` satisfied elsewhere in the plan still waits for the request in flight. DuckDB gives no signal for it. Behind a filter each
+  thread of the scan has a `LIMIT` of its own on both lines, so each waits for its first page. DuckDB's Parquet reader does the same.
 - A range moves on only while a scan thread reads it, so at most `threads` ranges with several pages advance at a time, however many
   `streams` there are (8 ranges of 5 pages on 2 threads: 892 ms instead of the possible 275). Ranges of one page do not have this
   limit. Where an API allows it, make ranges small enough for one page.
-- On 1.5 waiting requests occupy regular workers: a computation on 2 threads took twice as long beside a scan.
+- On 1.5 a scan thread that waits for its page still occupies a regular worker. The threads for requests belong to one scan: 40
+  scans in one `UNION ALL`, 4 streams each, had 168 threads at the most, nearly all of them waiting.
 - `ManagedAsyncTaskQueue` and BLOCKED without tasks are internal DuckDB API. They are used in one file, with a test per DuckDB line.
 
-Rejected for now: an I/O thread of our own as fetcher. It isolates waits completely (476 to 501 ms above), but is more code with
-a lifetime of its own. It fits behind `Fetcher` if measurements on real scans ask for it.
+Rejected for now on 2.0: an I/O thread of our own as fetcher. It isolates waits completely (476 to 501 ms above), but is more code with
+a lifetime of its own. On 1.5, which has no async pool, `TaskRunner` has such threads.
 
 ## datazoo_oauth2
 

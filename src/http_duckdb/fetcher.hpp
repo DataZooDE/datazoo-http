@@ -11,7 +11,7 @@
 namespace datazoo {
 namespace http {
 
-//! Runs tasks beside the scan: on 2.0 in DuckDB's ManagedAsyncTaskQueue, on 1.5 on the regular workers.
+//! Runs tasks beside the scan: on 2.0 in DuckDB's ManagedAsyncTaskQueue, on 1.5, which has none, on threads of its own.
 class TaskRunner {
 public:
 	TaskRunner(duckdb::ClientContext &context, size_t at_once);
@@ -21,9 +21,7 @@ public:
 	bool Available() const;
 	//! From any thread. `task` must not throw.
 	void Run(std::function<void()> task);
-	//! Runs one task that nobody has begun, if the version allows it. For a scan thread that has to wait.
-	bool Help();
-	//! Waits for all tasks, helping to run them. Not to be called from a task.
+	//! Waits for all tasks. Not to be called from a task.
 	void Close();
 
 private:

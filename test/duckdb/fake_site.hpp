@@ -1,6 +1,7 @@
 #pragma once
 // A paged API without a network, in real time. A request says how it is answered:
 //   /items?range=2&from=100&limit=50&rows=1000&latency=20&pad=0...
+// first=0: the latency of the first page of the first range, and of the first page of a listing.
 #include "datazoo/http_duckdb/paged_scan.hpp"
 
 #include <algorithm>
@@ -58,7 +59,8 @@ struct Site : Transport {
 		Attempt Answer(const Request &request, const Canceller &canceller, TimePoint start) {
 			auto p = Parameters(request.target);
 			Attempt a;
-			for (const auto end = start + milliseconds(p["latency"]); std::chrono::steady_clock::now() < end;) {
+			const bool first = p["first"] >= 0 && p["range"] == 0 && p["from"] == 0;
+			for (const auto end = start + milliseconds(p[first ? "first" : "latency"]); std::chrono::steady_clock::now() < end;) {
 				if (canceller.Stopped()) {
 					a.failure = Failure::CANCELLED;
 					a.error = "cancelled";

@@ -12,7 +12,8 @@ struct PagesBind : public TableFunctionData {
 	std::map<string, int64_t> p {{"ranges", 4},  {"rows", 1000}, {"page_rows", 100}, {"streams", 4}, {"decode_ms", 0},
 	                             {"latency", 0}, {"pad", 0},     {"fail", -1},       {"drop", 0},    {"throttle", 0},
 	                             {"pause", 1},   {"heavy", 0},   {"retries", 0},     {"page_bytes", 1 << 20}, {"fail_range", -1},
-	                             {"ids", -1},    {"ids_page", 500}, {"ids_latency", 0}, {"ids_fail", -1}, {"ids_heavy", 0}};
+	                             {"ids", -1},    {"ids_page", 500}, {"ids_latency", 0}, {"ids_fail", -1}, {"ids_heavy", 0},
+	                             {"first", -1}};
 };
 
 struct PagesGlobal : public GlobalTableFunctionState {
@@ -36,7 +37,7 @@ unique_ptr<FunctionData> BindPages(ClientContext &, TableFunctionBindInput &inpu
 			entry.second = value->GetValue<int64_t>();
 		}
 	}
-	for (auto name : {"latency", "pad", "drop", "throttle", "pause", "heavy"}) {
+	for (auto name : {"latency", "pad", "drop", "throttle", "pause", "heavy", "first"}) {
 		bind->extra += string("&") + name + "=" + to_string(bind->p[name]);
 	}
 	for (auto name : {"range_id", "row_id"}) {
@@ -66,7 +67,7 @@ unique_ptr<GlobalTableFunctionState> InitPages(ClientContext &context, TableFunc
 	    static_cast<size_t>(p["page_bytes"])};
 	if (p["ids"] >= 0) { // a listing whose ids are read in ranges of page_rows
 		auto extra = "&latency=" + to_string(p["ids_latency"]) + "&heavy=" + to_string(p["ids_heavy"]) + "&fail=" + to_string(p["ids_fail"]) +
-		             "&throttle=" + to_string(p["throttle"]) + "&pause=" + to_string(p["pause"]);
+		             "&throttle=" + to_string(p["throttle"]) + "&pause=" + to_string(p["pause"]) + "&first=" + to_string(p["first"]);
 		auto rows = bind.extra + (p["fail"] >= 0 ? "&fail=" + to_string(p["fail"]) : "");
 		options.listing = std::make_shared<fake::Listing>(site, bind.site, extra, rows, p["ids"], p["ids_page"], p["page_rows"]);
 	}
