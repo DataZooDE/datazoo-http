@@ -128,6 +128,63 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
+# datazoo_http_transport: Transport over httplib. A target of its own, so that nothing changes for a consumer of
+# datazoo_oauth2 until it asks for it with -DDATAZOO_HTTP_TRANSPORT=ON. Needs OpenSSL and zlib.
+#
+# httplib is DuckDB's own where that is new enough (2.0.1: 0.53.1), and our copy of exactly that file otherwise (1.5.6: 0.27,
+# which rewrites URLs). In both cases httplib_transport.cpp compiles it into a namespace of its own: it needs other httplib
+# options than DuckDB's other users in the same binary, and two versions of one inline function would be undefined behaviour.
+# ---------------------------------------------------------------------------
+if(DATAZOO_OAUTH2_HAS_PARENT)
+    option(DATAZOO_HTTP_TRANSPORT "Build datazoo_http_transport" OFF)
+else()
+    option(DATAZOO_HTTP_TRANSPORT "Build datazoo_http_transport" ON)
+endif()
+if(DATAZOO_HTTP_TRANSPORT)
+    find_package(ZLIB REQUIRED)
+    find_package(Threads REQUIRED)
+
+    set(DATAZOO_HTTPLIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/httplib")
+    set(DATAZOO_DUCKDB_HTTPLIB "${CMAKE_SOURCE_DIR}/third_party/httplib/httplib.hpp") # DuckDB is the top-level project
+    if(DATAZOO_OAUTH2_HAS_PARENT AND EXISTS "${DATAZOO_DUCKDB_HTTPLIB}")
+        file(STRINGS "${DATAZOO_DUCKDB_HTTPLIB}" DATAZOO_HTTPLIB_VERSION REGEX "define CPPHTTPLIB_VERSION \"" LIMIT_COUNT 1)
+        string(REGEX REPLACE ".*\"([0-9.]+)\".*" "\\1" DATAZOO_HTTPLIB_VERSION "${DATAZOO_HTTPLIB_VERSION}")
+        if(NOT DATAZOO_HTTPLIB_VERSION VERSION_LESS 0.53.1)
+            set(DATAZOO_HTTPLIB_DIR "${CMAKE_SOURCE_DIR}/third_party/httplib")
+        endif()
+    endif()
+    message(STATUS "datazoo_http_transport: httplib from ${DATAZOO_HTTPLIB_DIR}")
+
+    add_library(datazoo_http_transport STATIC
+        src/http/resolver.cpp
+        src/http/httplib_transport.cpp
+    )
+    target_include_directories(datazoo_http_transport PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/include>)
+    # BEFORE: a consumer has DuckDB's older httplib on its include path
+    target_include_directories(datazoo_http_transport BEFORE PRIVATE $<BUILD_INTERFACE:${DATAZOO_HTTPLIB_DIR}>)
+    target_compile_features(datazoo_http_transport PUBLIC cxx_std_17)
+    target_link_libraries(datazoo_http_transport PUBLIC OpenSSL::SSL OpenSSL::Crypto ZLIB::ZLIB Threads::Threads)
+    if(APPLE)
+        target_link_libraries(datazoo_http_transport PUBLIC
+            "-framework CoreFoundation" "-framework CFNetwork" "-framework Security")
+    elseif(WIN32)
+        target_link_libraries(datazoo_http_transport PUBLIC ws2_32 crypt32)
+    endif()
+    if(MSVC)
+        target_compile_options(datazoo_http_transport PRIVATE /bigobj) # httplib is one large header
+    endif()
+    if(DATAZOO_OAUTH2_HAS_PARENT)
+        if(DEFINED DUCKDB_EXPORT_SET) # see datazoo_oauth2 above
+            install(TARGETS datazoo_http_transport EXPORT "${DUCKDB_EXPORT_SET}"
+                LIBRARY DESTINATION "${INSTALL_LIB_DIR}" ARCHIVE DESTINATION "${INSTALL_LIB_DIR}")
+        endif()
+    else()
+        # what httplib.hpp needs of DuckDB, which is not here
+        target_include_directories(datazoo_http_transport PRIVATE test/duckdb_shim)
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
 # Catch2 unit tests -- pure-logic only, no DuckDB linkage, no network.
 # ---------------------------------------------------------------------------
 # Only when we are the top-level project. A consumer that add_subdirectory()s
@@ -204,6 +261,25 @@ if(Catch2_FOUND)
         include(CTest)
         include(Catch)
         catch_discover_tests(datazoo_oauth2_unit_tests)
+    endif()
+
+    # Real sockets on loopback, no internet. The notes above on Windows and macOS hold here too.
+    if(DATAZOO_HTTP_TRANSPORT)
+        file(GLOB DATAZOO_HTTP_TRANSPORT_TESTS CONFIGURE_DEPENDS test/transport/test_*.cpp)
+        add_executable(datazoo_http_transport_tests
+            ${DATAZOO_HTTP_TRANSPORT_TESTS}
+            src/http/request.cpp
+            src/http/governor.cpp
+            src/http/pool.cpp
+            src/http/exchange.cpp
+        )
+        target_link_libraries(datazoo_http_transport_tests PRIVATE datazoo_http_transport Catch2::Catch2WithMain)
+        set_target_properties(datazoo_http_transport_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test")
+        if(MSVC)
+            set_target_properties(datazoo_http_transport datazoo_http_transport_tests PROPERTIES
+                MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        catch_discover_tests(datazoo_http_transport_tests PROPERTIES TIMEOUT 120)
     endif()
 else()
     message(STATUS "datazoo-oauth2: Catch2 3 not found, unit test target skipped.")
