@@ -71,6 +71,7 @@ public:
 	Outcome Run();
 
 private:
+	std::string Login(const std::string &bad);
 	Step Finish(Attempt attempt);
 	Step WaitFor(std::chrono::milliseconds pause);
 	bool MayRepeat(const Attempt &attempt) const;

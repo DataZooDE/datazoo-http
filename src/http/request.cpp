@@ -28,14 +28,14 @@ bool IsToken(const std::string &s) {
 	});
 }
 
-bool IsHeaderValue(const std::string &s) {
-	return std::none_of(s.begin(), s.end(), [](unsigned char c) { return IsControl(c) && c != '\t'; });
-}
-
 [[noreturn]] void BadUrl(const char *why) {
 	throw std::invalid_argument(std::string("invalid URL: ") + why);
 }
 } // namespace
+
+bool IsHeaderValue(const std::string &s) {
+	return std::none_of(s.begin(), s.end(), [](unsigned char c) { return IsControl(c) && c != '\t'; });
+}
 
 std::string Origin::Base() const {
 	auto base = scheme + "://" + host;

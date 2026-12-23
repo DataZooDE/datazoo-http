@@ -252,6 +252,24 @@ TEST_CASE("a login goes to its own origin only", "[http][exchange][login]") {
 	}
 }
 
+TEST_CASE("a token with a line break is an error that says so", "[http][exchange][login]") {
+	const std::string broken = "Bearer secret\r\nX-Other: 1";
+	for (auto tokens : {std::vector<std::string> {broken}, std::vector<std::string> {"old", broken}}) {
+		Login login;
+		login.tokens = tokens;
+		World w({Answer(401), Answer(200)});
+		w.login = &login;
+		std::string error;
+		try {
+			w.Run();
+		} catch (const std::invalid_argument &e) {
+			error = e.what();
+		}
+		CHECK(error == "the login contains a line break or another control character");
+		CHECK(w.site.sent.size() == tokens.size() - 1); // it was not sent
+	}
+}
+
 TEST_CASE("a refused token is replaced once, for reads", "[http][exchange][login]") {
 	Login login;
 	World w({Answer(401), Answer(200)});

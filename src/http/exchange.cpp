@@ -132,6 +132,14 @@ Exchange::Exchange(ExchangeParts parts_p, Request request_p, Canceller canceller
 	}
 }
 
+std::string Exchange::Login(const std::string &bad) {
+	auto value = login->Authorization(bad, canceller);
+	if (!IsHeaderValue(value)) { // pasted with its line end, as a rule
+		throw std::invalid_argument("the login contains a line break or another control character");
+	}
+	return value;
+}
+
 Exchange::Step Exchange::Finish(Attempt attempt) {
 	last = std::move(attempt);
 	finished = true;
@@ -202,7 +210,7 @@ Exchange::Step Exchange::Advance() {
 		return Finish(NotSent(Failure::DEADLINE, "no answer in time"));
 	}
 	if (login && !have_authorization) { // before the permit: it may send requests of its own
-		authorization = login->Authorization(std::string(), canceller);
+		authorization = Login(std::string());
 		have_authorization = true;
 	}
 	Governor::Permit permit;
@@ -266,7 +274,7 @@ Exchange::Step Exchange::Advance() {
 
 	if (login && safe && !renewed && a.Answered() && a.response.status == 401 && !a.sink_touched) {
 		renewed = true;
-		auto better = login->Authorization(authorization, canceller);
+		auto better = Login(authorization);
 		if (better != authorization) {
 			authorization = std::move(better);
 			attempts--; // a token that ran out is not a failed attempt

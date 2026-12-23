@@ -70,6 +70,8 @@ struct Request {
 //! Throws std::invalid_argument for a request that must not go out: control characters or spaces in the target, a method or
 //! a header (request splitting), headers the transport owns, an Authorization header (see Authenticator).
 void ValidateRequest(const Request &request);
+//! No control characters but tabs: nothing that could end the header and begin another.
+bool IsHeaderValue(const std::string &value);
 
 struct Response {
 	int status = 0;
