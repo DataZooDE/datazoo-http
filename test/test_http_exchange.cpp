@@ -2,6 +2,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <set>
+
 using namespace script;
 
 namespace {
@@ -513,4 +515,47 @@ TEST_CASE("a refused token is replaced for a write that may be repeated, or if 4
 	hopeless.policy.judge = refusal;
 	hopeless.Run(With(Repeat::NOT_PROCESSED_ONLY));
 	CHECK(hopeless.site.sent.size() == 1); // without a better login a repeat changes nothing
+}
+
+TEST_CASE("Retry-After may be a lower limit only", "[http][exchange]") {
+	World eager({Answer(503, {{"retry-after", "0"}})});
+	eager.policy.max_retries = 4;
+	eager.Run();
+	CHECK(eager.clock.Slept() == 0);
+
+	World patient({Answer(503, {{"retry-after", "0"}})});
+	patient.policy.max_retries = 4;
+	patient.policy.retry_after_only_lengthens = true;
+	patient.Run();
+	CHECK(patient.clock.Slept() == 500 + 1000 + 2000 + 4000);
+
+	World longer({Answer(429, {{"retry-after", "7"}}), Answer(200)});
+	longer.policy.retry_after_only_lengthens = true;
+	longer.Run();
+	CHECK(longer.clock.Slept() == 7000);
+
+	World others({Answer(503, {{"retry-after", "0"}}), Answer(200)}); // the site's other requests wait as long
+	others.policy.retry_after_only_lengthens = true;
+	others.policy.max_retries = 0;
+	others.Run();
+	others.Run();
+	CHECK(others.clock.Slept() == 500);
+}
+
+TEST_CASE("delays may be spread, so that many clients do not come back together", "[http][exchange]") {
+	std::set<int64_t> seen;
+	for (int i = 0; i < 100; i++) {
+		World w({Answer(502), Answer(200)});
+		w.policy.jitter = 0.25;
+		w.Run();
+		CHECK(w.clock.Slept() >= 375);
+		CHECK(w.clock.Slept() <= 625);
+		seen.insert(w.clock.Slept());
+	}
+	CHECK(seen.size() > 10);
+
+	World asked({Answer(429, {{"retry-after", "7"}}), Answer(200)}); // a time the site names is kept
+	asked.policy.jitter = 0.25;
+	asked.Run();
+	CHECK(asked.clock.Slept() == 7000);
 }

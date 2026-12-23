@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <random>
 #include <stdexcept>
 #include <thread>
 
@@ -180,18 +181,26 @@ bool Exchange::MayRepeat(const Attempt &a, Verdict verdict) const {
 	}
 }
 
-milliseconds Exchange::Delay(const Attempt &a) const {
-	if (a.Answered()) {
-		const auto asked = ParseRetryAfter(a.response.Header("retry-after"), parts.clock.UnixSeconds());
-		if (asked.count() >= 0) {
-			return std::min(asked, policy.longest_retry_after);
-		}
-	}
+milliseconds Exchange::OwnDelay() const {
 	auto delay = policy.first_delay;
 	for (int i = 1; i < attempts && delay < policy.longest_delay; i++) {
 		delay *= 2;
 	}
-	return std::min(delay, policy.longest_delay);
+	delay = std::min(delay, policy.longest_delay);
+	if (policy.jitter > 0) {
+		static thread_local std::minstd_rand random {std::random_device {}()};
+		std::uniform_real_distribution<double> spread(-policy.jitter, policy.jitter);
+		delay += milliseconds(static_cast<int64_t>(static_cast<double>(delay.count()) * spread(random)));
+	}
+	return delay;
+}
+
+milliseconds Exchange::Asked(const Attempt &answered, milliseconds own) const {
+	const auto asked = ParseRetryAfter(answered.response.Header("retry-after"), parts.clock.UnixSeconds());
+	if (asked.count() < 0) {
+		return asked;
+	}
+	return std::max(std::min(asked, policy.longest_retry_after), policy.retry_after_only_lengthens ? own : milliseconds(0));
 }
 
 Exchange::Step Exchange::WaitFor(milliseconds pause) {
@@ -275,12 +284,13 @@ Exchange::Step Exchange::Advance() {
 		break;
 	}
 	const auto judged = a.Answered() ? policy.Judge(a) : Judgement();
-	const auto asked = judged.throttled ? ParseRetryAfter(a.response.Header("retry-after"), parts.clock.UnixSeconds()) : milliseconds(-1);
+	const auto own = OwnDelay();
+	const auto asked = a.Answered() ? Asked(a, own) : milliseconds(-1);
 	const bool fine = a.Answered() && a.response.status < 500 && judged.verdict == Verdict::FINAL;
 	held.Release(judged.throttled ? Governor::Outcome::THROTTLED
 	             : fine           ? Governor::Outcome::SUCCESS
 	                              : Governor::Outcome::OTHER,
-	             asked.count() < 0 ? -1 : std::min(asked, policy.longest_retry_after).count());
+	             asked.count());
 	if (repeatable && a.Answered() && a.reusable) {
 		parts.pool.Return(key, std::move(lease), parts.clock.Now());
 	}
@@ -301,7 +311,7 @@ Exchange::Step Exchange::Advance() {
 	if (!MayRepeat(a, judged.verdict)) {
 		return Finish(std::move(a));
 	}
-	const auto pause = Delay(a);
+	const auto pause = asked.count() < 0 ? own : asked;
 	if (parts.clock.Now() + pause > canceller.deadline) {
 		return Finish(std::move(a));
 	}

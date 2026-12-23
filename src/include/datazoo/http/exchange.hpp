@@ -40,6 +40,10 @@ struct Policy {
 	std::chrono::milliseconds longest_delay {30000};
 	//! A longer Retry-After is cut to this.
 	std::chrono::milliseconds longest_retry_after {60000};
+	//! Retry-After replaces the own delay, also with 0. True: only if it is longer.
+	bool retry_after_only_lengthens = false;
+	//! Spreads the own delays: 0.25 is up to a quarter more or less. Never a time that the site named.
+	double jitter = 0;
 	//! Judges every answer; empty: JudgeByStatus. A request without an answer is not judged, as Request::repeat says what to do.
 	std::function<Judgement(const Attempt &answered)> judge;
 	//! Asked before a repeat: true hands the attempt to the caller instead (a page that is too heavy will not get lighter).
@@ -101,7 +105,9 @@ private:
 	Step Finish(Attempt attempt);
 	Step WaitFor(std::chrono::milliseconds pause);
 	bool MayRepeat(const Attempt &attempt, Verdict verdict) const;
-	std::chrono::milliseconds Delay(const Attempt &attempt) const;
+	std::chrono::milliseconds OwnDelay() const;
+	//! What Retry-After says within the limits of the policy; negative without one.
+	std::chrono::milliseconds Asked(const Attempt &answered, std::chrono::milliseconds own) const;
 
 	ExchangeParts parts;
 	Request request;

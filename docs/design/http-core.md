@@ -65,6 +65,9 @@ After a 401 the login is asked once for a better token: for `SAFE` and `IDEMPOTE
 
 An outcome carries `sent: NO | MAYBE | YES`, so a product can report a lost write as "unknown" instead of failed.
 
+**Pauses** double from `first_delay`. `Retry-After` replaces them, up to `longest_retry_after`; `retry_after_only_lengthens` is for a site that
+sends 0 while it is still busy. `jitter` spreads the own delays, for many processes that come back together.
+
 ### Pool
 
 - Key: origin, login identity, TLS settings (CA, client certificate fingerprint, verification), proxy. Stored as a hash,
