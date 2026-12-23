@@ -461,3 +461,21 @@ TEST_CASE("Exchange, pool and transport together", "[http][transport][exchange]"
 	CHECK(n == 5);
 	CHECK(s.connections == 2);
 }
+
+TEST_CASE("an attempt says whether a connection was opened for it", "[http][transport]") {
+	Site s(Tls(), [](Peer &p) {
+		Asked asked;
+		while (p.Next(asked)) {
+			p.Answer(200, "", "ok");
+			if (asked.line.find("/last") != std::string::npos) {
+				return; // and closes
+			}
+		}
+	});
+	HttplibTransport t(Config());
+	auto c = t.Open(Get(s).origin);
+	CHECK(Send(*c, Get(s)).opened);
+	CHECK_FALSE(Send(*c, Get(s, "/last")).opened);
+	std::this_thread::sleep_for(milliseconds(100));
+	CHECK(Send(*c, Get(s)).opened); // the old one was closed in between, which the transport notices itself
+}

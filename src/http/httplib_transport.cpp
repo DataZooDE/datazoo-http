@@ -192,6 +192,7 @@ struct Flight {
 	bool stop = false;
 	bool abandoned = false;
 	bool busy = false;     // in the caller's sink or source
+	bool opened = false;   // a socket of its own
 	bool out = false;      // the request may be on its way
 	bool answered = false; // there is a status
 	bool repeated = false; // httplib wants to send a second time
@@ -490,6 +491,7 @@ struct Work {
 			flight->repeated = true;
 			flight->changed.notify_all();
 		}
+		flight->opened = true;
 		if (!flight->socket.Set(socket)) {
 			flight->stop = true; // could not be cancelled: does not start
 			Give(Failure::CONNECT, "cannot connect to " + Where() + ": too many open files");
@@ -897,6 +899,7 @@ private:
 		Attempt a;
 		a.sent = flight.answered ? Sent::YES : flight.out ? Sent::MAYBE : Sent::NO;
 		a.sink_touched = flight.sink_touched;
+		a.opened = flight.opened;
 		a.response = std::move(flight.response);
 		const bool repeated = flight.repeated;
 		const auto thrown = flight.thrown;
