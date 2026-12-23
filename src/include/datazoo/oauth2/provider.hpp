@@ -32,6 +32,10 @@ struct Provider {
 	//! May a refresh replace the refresh token? Then one is never sent again once it may have arrived: a site can take the second use
 	//! for a theft and end the login. False only for a site that is known to keep them; there a refresh is repeated like a read.
 	bool refresh_tokens_rotate = true;
+	//! For a site that rotates: does a complete answer without tokens (5xx, a maintenance page) mean that it did not use the refresh
+	//! token? Then the login stays, and the next call sends the token again; the same call never does. The risk: a gateway may
+	//! answer 502 or 504 for a site that did act. An answer that is lost or cut off always costs the login.
+	bool errors_keep_refresh_token = false;
 	int64_t default_lifetime = 1800; // seconds, for an answer that does not say
 };
 

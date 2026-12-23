@@ -16,7 +16,8 @@ constexpr milliseconds kAsk {10}; // how often a wait asks whether to stop
 //! The client's proof in a header, for the token endpoint only.
 class ClientLogin : public http::Authenticator {
 public:
-	ClientLogin(http::Origin origin, std::string value) : origin(std::move(origin)), value(std::move(value)) {
+	ClientLogin(http::Origin origin, std::string value, std::string identity)
+	    : origin(std::move(origin)), value(std::move(value)), identity(std::move(identity)) {
 	}
 	const http::Origin &For() const override {
 		return origin;
@@ -25,6 +26,9 @@ public:
 		return value;
 	}
 	std::string Identity() const override {
+		if (!identity.empty()) {
+			return identity;
+		}
 		LoginParts parts;
 		parts.provider = "client";
 		parts.login = value;
@@ -33,7 +37,7 @@ public:
 
 private:
 	http::Origin origin;
-	std::string value;
+	std::string value, identity;
 };
 
 //! What happens to the site if it gets the same request twice.
@@ -103,8 +107,8 @@ Reply Ask(const TokenAccess &access, const Provider &provider, const Client &cli
 		if (twice == Twice::HARMLESS) {
 			sending.deadline = std::min(sending.deadline, canceller.deadline);
 		}
-		ClientLogin login(r.request.origin, r.authorization);
-		http::Exchange exchange(access.parts, std::move(r.request), sending, policy, r.authorization.empty() ? nullptr : &login);
+		ClientLogin login(r.request.origin, r.authorization, access.identity);
+		http::Exchange exchange(access.parts, std::move(r.request), sending, policy, r.authorization.empty() && access.identity.empty() ? nullptr : &login);
 		may_be_used = true;
 		auto &a = reply.attempt;
 		a = by_exchange ? exchange.Run().attempt : SendOnce(exchange, access, canceller, a);
@@ -174,7 +178,9 @@ TokenAnswer Judge(const TokenAccess &access, const Provider &provider, const Rep
 		throw LoginError(user ? LoginProblem::NEEDS_LOGIN : LoginProblem::REFUSED,
 		                 name + " refused " + what + " (" + error.Text() + ")" + (user ? ": a new login is needed" : ""), error);
 	}
-	if (status >= 300 && status < 500) {
+	const bool no_tokens = provider.errors_keep_refresh_token && what == "the refresh" && a.Answered() &&
+	                       a.response.body.find("access_token") == std::string::npos;
+	if ((status >= 300 && status < 500) || no_tokens) {
 		may_be_used = false;
 	}
 	if (may_be_used && twice == Twice::NEVER) {

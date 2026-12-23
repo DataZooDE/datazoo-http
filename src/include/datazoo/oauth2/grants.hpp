@@ -13,6 +13,9 @@ struct TokenAccess {
 	http::Redactor *redactor = nullptr; // learns every secret before it is sent and every token that comes back
 	std::chrono::milliseconds timeout {60000}; // for one request. A single-use one gets it all, even if the caller has less time left
 	http::Policy policy;                // retries, delays, observe. An observer sees the request with its secrets
+	//! Authenticator::Identity of the login that uses the token: a token request that may be repeated then shares its connection
+	//! with that login's requests to the same origin. Empty: a connection of its own.
+	std::string identity;
 };
 
 //! The code is sent again only if the site cannot have seen it. Throws LoginError; tokens.refresh_token may be empty.

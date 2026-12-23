@@ -197,6 +197,9 @@ it gets each new refresh token through `Grant::Rotated`, in order.
 and an outage then never costs the login. Before every refresh the product's storage is asked: a token in it that this process never sent
 comes from another process and is newer than the own one.
 
+`Provider::errors_keep_refresh_token = true`, for a site that rotates but answers 5xx (or a maintenance page) before it has acted: such an
+answer then does not cost the login, and the next call sends the same token again. A lost or cut answer still does.
+
 **Waiting** threads poll every 10 ms instead of using a condition variable: they can be cancelled, and a forked child inherits no waiters.
 They share a failure of the fetch they waited for, but one of them takes over if the fetching query was only stopped.
 

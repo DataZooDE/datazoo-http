@@ -22,6 +22,7 @@ struct TokenSite : Transport {
 	std::vector<Repeat> repeats;
 	std::vector<TimePoint> deadlines;
 	std::function<void()> during;
+	int opened = 0;
 	explicit TokenSite(FakeClock &clock) : clock(clock) {
 	}
 	struct Line : Connection {
@@ -44,6 +45,7 @@ struct TokenSite : Transport {
 		}
 	};
 	std::unique_ptr<Connection> Open(const Origin &) override {
+		opened++;
 		return std::unique_ptr<Connection>(new Line(*this));
 	}
 	std::string Identity(const Origin &) const override {
@@ -221,6 +223,26 @@ TEST_CASE("an answer that did not use the refresh token leaves the login alone",
 	CHECK(e.what() == std::string("Example refused the refresh (invalid_client: wrong secret ***)"));
 }
 
+TEST_CASE("a site whose error answers mean that it did not act keeps the login", "[oauth2][refresh]") {
+	for (auto &first : {Answer(500), Answer(504, {}, "<html>"), Refused("temporarily_unavailable", "busy", 503), Answer(200, {}, "<html>asleep</html>")}) {
+		INFO(first.response.status);
+		Setup s({first, Tokens("access-1")});
+		s.provider.errors_keep_refresh_token = true;
+		CHECK(s.Failure().problem == LoginProblem::UNAVAILABLE);
+		CHECK(s.site.bodies.size() == 1); // not sent again by the same call
+		CHECK(s.Token() == "access-1");
+		CHECK(s.Sent() == List {"refresh-1", "refresh-1"});
+	}
+	// but not without a whole answer, nor when there were tokens in it
+	for (auto &lost : {Fail(Failure::RECEIVE, Sent::YES), Fail(Failure::DEADLINE, Sent::YES), Answer(200, {}, "{\"access_token\":\"access-2\",\"refresh_tok")}) {
+		Setup s({lost});
+		s.provider.errors_keep_refresh_token = true;
+		CHECK(s.Failure().problem == LoginProblem::LOST);
+		CHECK(s.Failure().problem == LoginProblem::NEEDS_LOGIN);
+		CHECK(s.site.bodies.size() == 1);
+	}
+}
+
 TEST_CASE("a refused refresh token is looked up once more, then a login is needed", "[oauth2][refresh]") {
 	Setup s({Refused("invalid_grant", "expired: refresh-1")});
 	auto e = s.Failure();
@@ -368,6 +390,29 @@ TEST_CASE("client credentials are repeated like a read", "[oauth2][client-creden
 	}
 	CHECK(s.site.authorizations.back() == "Basic " + Base64Encode("app:client-secret"));
 	CHECK(s.site.bodies.size() == 4); // the same login again would not help
+}
+
+TEST_CASE("a token may come over the connection that the login's requests use next", "[oauth2][client-credentials][pool]") {
+	Setup s({Tokens("access-1"), Answer(200)});
+	struct Api : Authenticator {
+		Origin origin = ParseUrl("https://auth.example.com").origin;
+		const Origin &For() const override {
+			return origin;
+		}
+		std::string Authorization(const std::string &, const Canceller &) override {
+			return "Bearer access-1";
+		}
+		std::string Identity() const override {
+			return "login";
+		}
+	} api;
+	auto access = s.Access();
+	access.identity = "login";
+	ClientCredentialsGrant(access, s.provider, s.client).Fetch("", s.canceller);
+	CHECK(s.pool.Idle() == 1);
+	Exchange(access.parts, Request::Make("GET", ParseUrl("https://auth.example.com/data")), s.canceller, Policy(), &api).Run();
+	CHECK(s.site.opened == 1);
+	CHECK(s.site.authorizations[0].empty()); // the identity is not a header
 }
 
 TEST_CASE("only the caller's own lack of time counts as its deadline", "[oauth2][client-credentials][cancel]") {
