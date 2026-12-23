@@ -90,36 +90,58 @@ sessions. Signed URLs are sent byte for byte.
 
       struct PageSource {                       // one per range; used by one thread at a time
           virtual Request Next() = 0;           // the request for the next page
-          virtual PageStep Accept(Response &) = 0; // parse; MORE, DONE or SMALLER_PAGE
-          virtual void Decode(DataChunk &) = 0; // rows of the current page
+          virtual PageStep Accept(Response &) = 0; // MORE, DONE or SMALLER_PAGE
+          virtual PageStep Failed(const Outcome &); // no answer; throws, or SMALLER_PAGE for a page that was too heavy
+          virtual void Decode(DataChunk &) = 0; // the next rows of the page; none: used up
       };
+
+  The next request goes out after `Accept`, so `Accept` should find only what `Next` needs (the token) and leave the rows to
+  `Decode`: work done in `Accept` is not overlapped with the next request. All four run on scan threads.
 
 ### How a scan runs
 
 `PagedScan` has three parts: the source above, a `Page` (done flag, error, waiter) and a `Fetcher` that completes pages. The scan
 code sees only pages, so the fetcher can be replaced without touching a product.
 
-- **DuckDB 2.0:** as in Quack's `QuackFetcher`. Requests go to DuckDB's `ManagedAsyncTaskQueue`, which runs them on the async pool and
-  bounds memory. If the next page is not there, the scan stores its `interrupt_state` in the page and returns BLOCKED without
+- **DuckDB 2.0:** as in Quack's `QuackFetcher`. Requests go to DuckDB's `ManagedAsyncTaskQueue`, which runs them on the async pool. If the next page is not there, the scan stores its `interrupt_state` in the page and returns BLOCKED without
   tasks; the request wakes it when it is done. (The spike used a bare `TaskExecutor`, which the queue wraps.)
 - **Not one `AsyncResult` task per page**, the obvious way: it was no faster than waiting synchronously, and dropping a result
   hung for the rest of the request (4.7 s against 3 ms).
 - **DuckDB 1.5.6:** no async pool and no way to park. The same source is read ahead on the regular workers, and the scan thread
   helps to run requests while it waits.
-- **No parking** (`interrupt_state` missing, synchronous mode, `async_threads=0`): the request runs inline.
+- **No parking** (`interrupt_state` missing, synchronous mode): the scan thread waits for the page.
+- **`async_threads=0`:** the scan thread sends the request itself. It gives its thread back once before each page, because DuckDB
+  notices a dropped result only then (4.3 s against 30 ms in the test), and for each pause.
+
+A range belongs to one thread from its first page to its last, and its index is the batch index. `streams` ranges are open at a time:
+those being read plus the next ones, whose first page is fetched ahead.
+
+**Pauses.** `Exchange::Advance` says when to go on. `DueTimer`, one per scan, puts the request back into the queue then, or wakes the
+scan with `async_threads=0`. Its thread starts with the first pause, so most scans never have one, and ends with the scan: no
+process-wide thread to stop on unload or to lose in a fork. While something waits it asks every 10 ms whether the query has been
+stopped, which DuckDB does not signal.
+
+**Memory.** The queue counts the bytes of a task until the task is done. That fits writes; the size of a page is known only when
+the task is done, and it matters from then until the page is read. So requests are registered with size 0 and `PagedScan` counts
+itself: a request counts as much as the largest page so far (before the first: `expected_page_bytes`), then its real size, until the
+page is used up. A request ahead needs room in a reservation of DuckDB's `TemporaryMemoryManager`, at most 64 MiB for each stream
+and an eighth of `memory_limit`. The page a scan needs now is always fetched. Apart from that, a range has at most one page read and
+one ahead. The bodies are not allocated through DuckDB, so `memory_limit` steers them but does not enforce them.
 
 What it gained in the spike, with simulated waits: 2.0 s to 1.07 s when a page is fetched while the previous one is decoded, 0.5 s
 with seven independent pages ahead. A CPU query beside the scan kept nearly all of its speed (508 to 575 ms against 475 to 499 ms
 alone; 987 to 1021 ms beside a synchronous scan).
 
 Read-ahead depends on the API: with page tokens only the next page of a range can be fetched ahead, so more needs more ranges.
-Pages ahead count against `memory_limit`; under pressure a scan falls back to one page at a time.
+Under memory pressure a scan falls back to one page at a time.
 
 Lifetime, each rule from a failure seen in the spike or in DuckDB's source:
 
 - Global state owns the queue and the stop flag; its destructor sets the flag, then closes the queue, which waits for the tasks
   that are left. They see the flag and return at once. Local state holds only
   shared pages: it can be destroyed on the request's own thread, where the queue would wait for itself.
+- The thread that wakes a scan can hold the last reference to it, if the query ends during the callback. The scan is then destroyed
+  on a thread its own queue waits for. `~PagedScan` detects that and closes on a thread of its own, which keeps the context alive.
 - "Done?" and "store the waiter" happen under one lock; the waiter is called after the lock is released.
 - Tasks never touch local state or the output chunk.
 

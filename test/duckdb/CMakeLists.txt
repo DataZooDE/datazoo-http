@@ -36,8 +36,9 @@ target_include_directories(scan SYSTEM PUBLIC ${DUCKDB_SOURCE}/src/include ${THI
 target_compile_definitions(scan PUBLIC DATAZOO_HTTP_DUCKDB_2=${DUCKDB_2})
 target_compile_options(scan PRIVATE -Wall -Wextra -Wno-deprecated-declarations) # DataChunk::SetValue, for 1.5
 
+file(GLOB LOADER "${DUCKDB_SOURCE}/extension/loader/dummy_static_extension_loader.cpp") # 1.5 only
+
 if(DUCKDB_BUILD)
-    file(GLOB LOADER "${DUCKDB_SOURCE}/extension/loader/dummy_static_extension_loader.cpp") # 1.5 only
     add_executable(scan_tests test_paged_scan.cpp ${LOADER})
     target_link_libraries(scan_tests PRIVATE scan Catch2::Catch2WithMain
         -Wl,--start-group ${DUCKDB_LIBS} -Wl,--end-group Threads::Threads ${CMAKE_DL_LIBS})
@@ -45,7 +46,7 @@ endif()
 
 if(DUCKDB_BUILD AND DUCKDB_TAG)
     # the way DuckDB builds a loadable extension on Linux with DuckDB linked in
-    add_library(scan_test MODULE entry.cpp)
+    add_library(scan_test MODULE entry.cpp ${LOADER})
     set_target_properties(scan_test PROPERTIES PREFIX "" SUFFIX ".duckdb_extension" CXX_VISIBILITY_PRESET hidden)
     target_link_libraries(scan_test PRIVATE scan -Wl,--start-group ${DUCKDB_LIBS} -Wl,--end-group Threads::Threads ${CMAKE_DL_LIBS}
         -Wl,--gc-sections -Wl,--exclude-libs,ALL)
