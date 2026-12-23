@@ -55,7 +55,7 @@ struct Request {
 	std::string content_type;
 	Repeat repeat = Repeat::NOT_PROCESSED_ONLY;
 	size_t max_body_bytes = size_t(64) << 20; // after decompression
-	bool small = false;                       // metadata, tokens: see Governor::TryAcquire
+	bool brief = false;                       // metadata, tokens: see Governor::TryAcquire
 
 	//! Instead of `body`: reads up to `size` bytes at `offset`. By offset, so that a repeated request can start again.
 	std::function<size_t(uint64_t offset, char *data, size_t size)> body_source;

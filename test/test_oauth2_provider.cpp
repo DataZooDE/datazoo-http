@@ -35,7 +35,7 @@ TEST_CASE("a token request as a form, with the client in the body", "[oauth2][pr
 	CHECK(r.request.content_type == "application/x-www-form-urlencoded");
 	CHECK(r.request.body == "grant_type=refresh_token&refresh_token=r%26t%3D1&client_id=my%20app&client_secret=p%2Bss%2Fw%3Ard");
 	CHECK(r.request.repeat == Repeat::NEVER); // the grant decides otherwise, not the format
-	CHECK(r.request.small);
+	CHECK(r.request.brief);
 	CHECK(r.request.max_body_bytes <= (size_t(1) << 20));
 	CHECK(r.authorization.empty());
 	datazoo::http::ValidateRequest(r.request);

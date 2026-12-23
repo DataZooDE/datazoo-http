@@ -18,8 +18,8 @@ public:
 		uint64_t epoch = 0;
 	};
 	//! True: go ahead with one HTTP attempt. False: ask again after `wait_ms`.
-	//! `small`: metadata, tokens: bound only by a throttled instance, not by the streams of scans or by slow answers.
-	bool TryAcquire(int64_t now, Permit &permit, int64_t &wait_ms, bool small = false);
+	//! `brief`: metadata, tokens: bound only by a throttled instance, not by the streams of scans or by slow answers.
+	bool TryAcquire(int64_t now, Permit &permit, int64_t &wait_ms, bool brief = false);
 
 	enum class Outcome { SUCCESS, THROTTLED, OTHER };
 	//! `retry_after_ms` < 0: the answer named no time.

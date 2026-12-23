@@ -218,7 +218,7 @@ Exchange::Step Exchange::Advance() {
 	bool allowed;
 	{
 		std::lock_guard<std::mutex> guard(parts.governor.lock);
-		allowed = parts.governor.governor.TryAcquire(Millis(now), permit, wait_ms, request.small);
+		allowed = parts.governor.governor.TryAcquire(Millis(now), permit, wait_ms, request.brief);
 	}
 	if (!allowed) {
 		if (now + milliseconds(wait_ms) > canceller.deadline) {

@@ -116,7 +116,7 @@ TokenRequest MakeTokenRequest(const Provider &provider, const Client &client, co
 	r.body = json ? Json(params) : Form(params);
 	r.repeat = http::Repeat::NEVER;
 	r.max_body_bytes = size_t(1) << 20;
-	r.small = true;
+	r.brief = true;
 	return out;
 }
 

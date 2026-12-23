@@ -29,7 +29,7 @@ uint32_t Governor::Limit() const {
 	return window == 0 ? ceiling : std::min(window, ceiling);
 }
 
-bool Governor::TryAcquire(int64_t now, Permit &permit, int64_t &wait_ms, bool small) {
+bool Governor::TryAcquire(int64_t now, Permit &permit, int64_t &wait_ms, bool brief) {
 	if (now < not_before) {
 		wait_ms = not_before - now;
 		return false;
@@ -37,7 +37,7 @@ bool Governor::TryAcquire(int64_t now, Permit &permit, int64_t &wait_ms, bool sm
 	while (window != 0 && now - changed_at >= kGrowMs) {
 		Grow(changed_at + kGrowMs);
 	}
-	if (in_flight >= Limit() && !(small && !throttled)) {
+	if (in_flight >= Limit() && !(brief && !throttled)) {
 		wait_ms = kRecheck;
 		return false;
 	}

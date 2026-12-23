@@ -286,15 +286,15 @@ TEST_CASE("a request may arrive in pieces, but not without end", "[oauth2][loopb
 	Waiting w("http://127.0.0.1:0/cb", limits);
 	w.Start();
 
-	const auto start = Now();
 	Peer slow;
 	REQUIRE(slow.Connect(w.Port()));
-	for (int i = 0; i < 100 && Now() - start < 3000; i++) { // every byte in time, the whole not
+	for (int i = 0; i < 100; i++) { // every byte in time, the whole not
 		slow.Send("G");
 		std::this_thread::sleep_for(milliseconds(10));
 	}
+	const auto sent = Now(); // at least a second after the connection's time was over
 	CHECK(slow.Receive().empty());
-	CHECK(Now() - start < 3000);
+	CHECK(Now() - sent < 1000);
 
 	const auto large = w.Ask("GET /cb HTTP/1.1\r\nCookie: " + std::string(5000, 'x'));
 	CHECK((large.empty() || large.find("HTTP/1.1 431") == 0)); // the rest of the request may cut the answer off
