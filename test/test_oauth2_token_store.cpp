@@ -127,7 +127,12 @@ TEST_CASE("the newest refresh token goes into the next fetch and out to the prod
 TEST_CASE("many threads, one fetch", "[oauth2][store][threads]") {
 	TokenStore store;
 	Counting grant;
-	grant.behave = [](int) { std::this_thread::sleep_for(milliseconds(30)); };
+	std::atomic<int> now {0}, together {0};
+	grant.behave = [&](int) {
+		together += now++ > 0;
+		std::this_thread::sleep_for(milliseconds(30));
+		now--;
+	};
 	std::vector<std::thread> threads;
 	std::vector<std::string> got(16);
 	for (size_t i = 0; i < got.size(); i++) {
@@ -140,7 +145,8 @@ TEST_CASE("many threads, one fetch", "[oauth2][store][threads]") {
 	for (auto &t : threads) {
 		t.join();
 	}
-	CHECK(grant.fetched <= 21); // not 16 * 20
+	CHECK(together == 0);
+	CHECK(grant.fetched <= 80); // about 20; more if a thread sleeps through somebody else's fetch. Not 16 * 20
 	CHECK(grant.fetched >= 20);
 }
 

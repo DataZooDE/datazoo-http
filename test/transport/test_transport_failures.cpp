@@ -309,6 +309,12 @@ TEST_CASE("how far a failed request got", "[http][transport]") {
 		r.body.assign(50000000, 'x');
 		auto a = Once(Config(), r);
 		CHECK(a.failure == Failure::SEND);
+#ifdef _WIN32
+		if (a.sent == Sent::MAYBE) { // Windows drops an answer that nobody has read when the site resets the connection
+			CHECK(a.response.status == 0);
+			return;
+		}
+#endif
 		CHECK(a.sent == Sent::YES);
 		CHECK(a.response.status == 413);
 		CHECK(a.error == "localhost answered with status 413 before it had the whole request");
