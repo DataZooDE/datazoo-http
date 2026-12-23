@@ -88,6 +88,7 @@ TEST_CASE("a secret is removed in every form it can take", "[http][redactor]") {
 		INFO(form);
 		CHECK(r.Redact("a " + form + " b " + form) == "a *** b ***");
 	}
+	CHECK(r.Redact("a p\\\"s\\/+ w=rd") == "a ***"); // JSON may also escape the slash, and many serializers do
 	CHECK(PercentEncode("a b~/") == "a%20b~%2F");
 	CHECK(Base64Encode("user:pass") == "dXNlcjpwYXNz");
 	CHECK(Base64Encode("ab") == "YWI=");

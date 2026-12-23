@@ -5,6 +5,20 @@
 namespace datazoo {
 namespace http {
 
+namespace {
+//! JSON allows "\/" for "/", and many serializers write it.
+std::string SlashEscaped(const std::string &json) {
+	std::string out;
+	for (char c : json) {
+		if (c == '/') {
+			out += '\\';
+		}
+		out += c;
+	}
+	return out;
+}
+} // namespace
+
 void Redactor::Add(const std::string &secret) {
 	if (secret.size() < 4) {
 		return;
@@ -22,7 +36,8 @@ std::string Redactor::Redact(std::string text) const {
 	{
 		std::lock_guard<std::mutex> guard(lock);
 		for (auto &s : secrets) {
-			for (auto &form : {s, PercentEncode(s), JsonEscape(s), Base64Encode(s)}) {
+			const auto json = JsonEscape(s);
+			for (auto &form : {s, PercentEncode(s), json, SlashEscaped(json), Base64Encode(s)}) {
 				forms.push_back(form);
 			}
 		}
