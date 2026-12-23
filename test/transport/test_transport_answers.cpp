@@ -113,6 +113,33 @@ TEST_CASE("every method and status is only passed on", "[http][transport]") {
 	CHECK(s.requests == 6);
 }
 
+TEST_CASE("an empty body has one Content-Length", "[http][transport]") {
+	std::vector<Asked> all(1);
+	Site s(Options(), [&](Peer &p) {
+		while (p.Next(all.back())) {
+			all.emplace_back();
+			p.Answer(200);
+		}
+	});
+	const bool source = GENERATE(false, true);
+	HttplibTransport t(Config());
+	for (std::string method : {"PUT", "POST", "PATCH", "DELETE", "MERGE"}) {
+		auto r = Request::Make(method, ParseUrl(s.Url()));
+		if (source) {
+			r.body_source_bytes = 0;
+			r.body_source = [](uint64_t, char *, size_t) -> size_t { return 0; };
+		}
+		REQUIRE(Send(*t.Open(r.origin), r).Answered());
+		const auto &headers = all[all.size() - 2].headers;
+		size_t count = 0;
+		for (auto at = headers.find("Content-Length:"); at != std::string::npos; at = headers.find("Content-Length:", at + 1)) {
+			count++;
+		}
+		INFO(method << (source ? " with a source" : "") << headers);
+		CHECK(count == (source || method[0] == 'P' ? 1 : 0)); // what has no body needs none
+	}
+}
+
 TEST_CASE("cookies are ignored", "[http][transport]") {
 	Asked second;
 	Site s(Options(), [&](Peer &p) {

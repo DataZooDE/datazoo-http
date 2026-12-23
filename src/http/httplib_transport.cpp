@@ -889,7 +889,8 @@ private:
 		if (!type && !request.content_type.empty()) {
 			m.headers.emplace("Content-Type", request.content_type);
 		}
-		if (work.has_source && work.to_send == 0) {
+		const bool httplib_says_it = m.method == "PUT" || m.method == "POST" || m.method == "PATCH";
+		if (work.has_source && work.to_send == 0 && !httplib_says_it) {
 			m.headers.emplace("Content-Length", "0");
 		}
 		m.headers.emplace(kOwnRequest, "1");
