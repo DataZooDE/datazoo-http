@@ -46,6 +46,18 @@ scripted transport and a fake clock: no sockets, no sleeping.
   connection failed before the request went out, or 429. 503 does not count: a gateway may send it after the write.
 - `NEVER`: authorization codes, refresh tokens, JWT ids. Always a fresh connection, returned to the caller on any failure.
 
+**What an answer means** is `Policy::judge`'s decision. Without one the status decides as above (`JudgeByStatus`). A product replaces it if its
+API says more, for example with a code in the body:
+
+| Verdict | Repeated |
+|---|---|
+| `FINAL` | never |
+| `FAILED`: the site may have acted | only if `Repeat` allows a second time |
+| `REFUSED`: it has not acted | for all but `NEVER` |
+
+`throttled` is a separate answer: whether all requests to the site slow down and pause. A 429 that concerns one object only is `REFUSED` and not
+`throttled`: that request waits, the others go on.
+
 An outcome carries `sent: NO | MAYBE | YES`, so a product can report a lost write as "unknown" instead of failed.
 
 ### Pool

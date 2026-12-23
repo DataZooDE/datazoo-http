@@ -398,3 +398,66 @@ TEST_CASE("the outcome names the permit of the last attempt, for Governor::Slow"
 	CHECK(now.epoch > 0); // the 429
 	CHECK(permit.epoch == now.epoch);
 }
+
+TEST_CASE("the caller may judge an answer: what a repeat could change", "[http][exchange][judge]") {
+	// 500 is worth a repeat here, 503 a refusal if it names a time, "BUSY" in the body a throttle whatever the status
+	auto judge = [](const Attempt &a) {
+		const auto &r = a.response;
+		if (r.body == "BUSY" || (r.status == 503 && !r.Header("retry-after").empty())) {
+			return Judgement {Verdict::REFUSED, true};
+		}
+		return r.status >= 500 ? Judgement {Verdict::FAILED, false} : JudgeByStatus(a);
+	};
+	struct Case {
+		Attempt answer;
+		int read, write;
+	};
+	for (auto &c : {Case {Answer(500), 2, 1}, Case {Answer(503), 2, 1}, Case {Answer(503, {{"retry-after", "1"}}), 2, 2},
+	                Case {Answer(400, {}, "BUSY"), 2, 2}, Case {Answer(429), 2, 2}, Case {Answer(404), 1, 1}}) {
+		INFO(c.answer.response.status << " " << c.answer.response.body);
+		World read({c.answer, Answer(200)});
+		read.policy.judge = judge;
+		CHECK(read.Run().attempts == c.read);
+		World write({c.answer, Answer(200)});
+		write.policy.judge = judge;
+		CHECK(write.Run(With(Repeat::NOT_PROCESSED_ONLY)).attempts == c.write);
+		World once({c.answer, Answer(200)});
+		once.policy.judge = judge;
+		CHECK(once.Run(With(Repeat::NEVER)).attempts == 1);
+	}
+
+	World enough({Answer(503), Answer(200)});
+	enough.policy.judge = [](const Attempt &) { return Judgement(); };
+	CHECK(enough.Run().attempt.response.status == 503);
+}
+
+TEST_CASE("without a judge the status decides", "[http][exchange][judge]") {
+	for (int status = 200; status < 600; status++) {
+		const auto j = JudgeByStatus(Answer(status));
+		INFO(status);
+		CHECK(j.throttled == (status == 429 || status == 503));
+		CHECK((j.verdict == Verdict::REFUSED) == (status == 429));
+		CHECK((j.verdict == Verdict::FAILED) == (status == 502 || status == 503 || status == 504));
+	}
+}
+
+TEST_CASE("a refusal may concern the request only and spare the site", "[http][exchange][judge][governor]") {
+	const auto refused = Answer(429, {{"retry-after", "5"}});
+	for (bool site_wide : {true, false}) {
+		INFO(site_wide);
+		World w({refused, Answer(200)});
+		w.governor.governor.AddScan(8);
+		w.policy.judge = [site_wide](const Attempt &a) {
+			auto j = JudgeByStatus(a);
+			j.throttled = j.throttled && site_wide;
+			return j;
+		};
+		Exchange limited({w.site, w.pool, w.governor, w.clock}, With(Repeat::NOT_PROCESSED_ONLY), w.canceller, w.policy);
+		const auto step = limited.Advance();
+		CHECK(step.due == w.clock.now + std::chrono::seconds(5)); // it waits itself in both cases
+		CHECK(w.governor.governor.Limit() == (site_wide ? 1 : 8));
+		Governor::Permit permit;
+		int64_t wait = 0;
+		CHECK(w.governor.governor.TryAcquire(w.clock.now.time_since_epoch() / milliseconds(1), permit, wait) == !site_wide);
+	}
+}

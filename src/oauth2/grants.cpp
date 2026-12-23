@@ -114,15 +114,17 @@ Reply Ask(const TokenAccess &access, const Provider &provider, const Client &cli
 		a = by_exchange ? exchange.Run().attempt : SendOnce(exchange, access, canceller, a);
 		reply.out_of_time = a.failure == Failure::DEADLINE && callers_time;
 		const int status = a.Answered() ? a.response.status : 0;
-		const bool not_seen = status == 429 || (!a.Answered() && a.sent == Sent::NO);
+		const auto judged = a.Answered() ? policy.Judge(a) : http::Judgement();
+		const bool refused = judged.verdict == http::Verdict::REFUSED;
+		const bool not_seen = refused || (!a.Answered() && a.sent == Sent::NO);
 		may_be_used = !not_seen;
-		const bool again = (not_seen && (status == 429 || Dropped(a))) ||
-		                   (twice == Twice::HARMLESS && (Dropped(a) || status == 502 || status == 503 || status == 504));
+		const bool again = refused || (not_seen && Dropped(a)) ||
+		                   (twice == Twice::HARMLESS && (Dropped(a) || judged.verdict == http::Verdict::FAILED));
 		if (by_exchange || !again || number > policy.max_retries) {
 			return reply;
 		}
-		if (a.Answered()) {
-			continue; // 429 and 503: the governor holds the next one back; the others: another machine answers
+		if (judged.throttled || status == 502 || status == 504) {
+			continue; // the governor holds the next one back; 502 and 504: another machine answers
 		}
 		const auto due = clock.Now() + delay;
 		delay = std::min(delay * 2, policy.longest_delay);

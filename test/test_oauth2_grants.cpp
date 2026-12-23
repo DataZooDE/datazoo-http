@@ -2,6 +2,7 @@
 #include "http_script.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <atomic>
 #include <mutex>
@@ -390,6 +391,28 @@ TEST_CASE("client credentials are repeated like a read", "[oauth2][client-creden
 	}
 	CHECK(s.site.authorizations.back() == "Basic " + Base64Encode("app:client-secret"));
 	CHECK(s.site.bodies.size() == 4); // the same login again would not help
+}
+
+TEST_CASE("a judge also decides about answers to token requests", "[oauth2][client-credentials][refresh][judge]") {
+	const bool assertion = GENERATE(false, true); // then every repeat is a new request
+	auto judge = [](const Attempt &a) { return a.response.status == 500 ? Judgement {Verdict::FAILED, false} : JudgeByStatus(a); };
+	Setup s({Answer(500), Answer(500), Tokens("access-1")});
+	if (assertion) {
+		s.client.assertion = [] { return std::string("signed"); };
+	}
+	auto access = s.Access();
+	access.policy.judge = judge;
+	ClientCredentialsGrant grant(access, s.provider, s.client);
+	CHECK(grant.Fetch("", s.canceller).tokens.access_token == "access-1");
+	CHECK(s.site.bodies.size() == 3);
+	CHECK(s.clock.Slept() == 1500);
+
+	Setup rotating({Answer(500), Tokens("access-1")}); // FAILED does not allow a second use
+	auto rotating_access = rotating.Access();
+	rotating_access.policy.judge = judge;
+	RefreshGrant refresh(rotating_access, rotating.provider, rotating.client, rotating.store, "login", [] { return std::string("refresh-1"); }, nullptr);
+	CHECK_THROWS_AS(refresh.Fetch("", rotating.canceller), LoginError);
+	CHECK(rotating.site.bodies.size() == 1);
 }
 
 TEST_CASE("a token may come over the connection that the login's requests use next", "[oauth2][client-credentials][pool]") {

@@ -124,6 +124,20 @@ milliseconds ParseRetryAfter(const std::string &value, int64_t unix_seconds) {
 	return milliseconds(-1);
 }
 
+Judgement JudgeByStatus(const Attempt &answered) {
+	switch (answered.response.status) {
+	case 429:
+		return {Verdict::REFUSED, true};
+	case 503:
+		return {Verdict::FAILED, true};
+	case 502:
+	case 504:
+		return {Verdict::FAILED, false};
+	default:
+		return {Verdict::FINAL, false};
+	}
+}
+
 Exchange::Exchange(ExchangeParts parts_p, Request request_p, Canceller canceller_p, Policy policy_p, Authenticator *login_p)
     : parts(parts_p), request(std::move(request_p)), canceller(std::move(canceller_p)), policy(std::move(policy_p)), login(login_p) {
 	ValidateRequest(request);
@@ -148,16 +162,14 @@ Exchange::Step Exchange::Finish(Attempt attempt) {
 	return step;
 }
 
-bool Exchange::MayRepeat(const Attempt &a) const {
+bool Exchange::MayRepeat(const Attempt &a, Verdict verdict) const {
 	if (request.repeat == Repeat::NEVER || a.sink_touched || attempts > policy.max_retries ||
 	    (policy.give_up && policy.give_up(a, attempts))) {
 		return false;
 	}
 	switch (a.failure) {
-	case Failure::NONE: {
-		const int s = a.response.status;
-		return s == 429 || (request.repeat == Repeat::SAFE && (s == 502 || s == 503 || s == 504));
-	}
+	case Failure::NONE:
+		return verdict == Verdict::REFUSED || (verdict == Verdict::FAILED && request.repeat == Repeat::SAFE);
 	case Failure::RESOLVE:
 	case Failure::CONNECT:
 	case Failure::SEND:
@@ -262,11 +274,12 @@ Exchange::Step Exchange::Advance() {
 		}
 		break;
 	}
-	const bool throttled = a.Answered() && (a.response.status == 429 || a.response.status == 503);
-	const auto asked = throttled ? ParseRetryAfter(a.response.Header("retry-after"), parts.clock.UnixSeconds()) : milliseconds(-1);
-	held.Release(throttled                                       ? Governor::Outcome::THROTTLED
-	             : a.Answered() && a.response.status < 500 ? Governor::Outcome::SUCCESS
-	                                                              : Governor::Outcome::OTHER,
+	const auto judged = a.Answered() ? policy.Judge(a) : Judgement();
+	const auto asked = judged.throttled ? ParseRetryAfter(a.response.Header("retry-after"), parts.clock.UnixSeconds()) : milliseconds(-1);
+	const bool fine = a.Answered() && a.response.status < 500 && judged.verdict == Verdict::FINAL;
+	held.Release(judged.throttled ? Governor::Outcome::THROTTLED
+	             : fine           ? Governor::Outcome::SUCCESS
+	                              : Governor::Outcome::OTHER,
 	             asked.count() < 0 ? -1 : std::min(asked, policy.longest_retry_after).count());
 	if (safe && a.Answered() && a.reusable) {
 		parts.pool.Return(key, std::move(lease), parts.clock.Now());
@@ -284,7 +297,7 @@ Exchange::Step Exchange::Advance() {
 			return step;
 		}
 	}
-	if (!MayRepeat(a)) {
+	if (!MayRepeat(a, judged.verdict)) {
 		return Finish(std::move(a));
 	}
 	const auto pause = Delay(a);

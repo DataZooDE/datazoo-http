@@ -19,16 +19,37 @@ public:
 	virtual std::string Identity() const = 0;
 };
 
+//! What a repeat could change about an answer.
+enum class Verdict {
+	FINAL,  // nothing
+	FAILED, // the site may or may not have acted: repeated if Request::repeat allows a second time
+	REFUSED // the site has not acted: repeated unless Request::repeat is NEVER
+};
+struct Judgement {
+	Verdict verdict = Verdict::FINAL;
+	//! All requests to the site slow down and pause. False for a limit that concerns this request only, such as one per object.
+	bool throttled = false;
+};
+//! 429 and 503 are throttled. 429 is REFUSED; 502, 503 and 504 are FAILED (a gateway may send them after the site has acted); everything
+//! else is FINAL.
+Judgement JudgeByStatus(const Attempt &answered);
+
 struct Policy {
 	int max_retries = 5;
 	std::chrono::milliseconds first_delay {500};
 	std::chrono::milliseconds longest_delay {30000};
 	//! A longer Retry-After is cut to this.
 	std::chrono::milliseconds longest_retry_after {60000};
+	//! Judges every answer; empty: JudgeByStatus. A request without an answer is not judged, as Request::repeat says what to do.
+	std::function<Judgement(const Attempt &answered)> judge;
 	//! Asked before a repeat: true hands the attempt to the caller instead (a page that is too heavy will not get lighter).
 	std::function<bool(const Attempt &attempt, int number)> give_up;
 	//! Told about every attempt, for a log. On the thread that sent it; must not throw.
 	std::function<void(const Request &request, const Attempt &attempt)> observe;
+
+	Judgement Judge(const Attempt &answered) const {
+		return judge ? judge(answered) : JudgeByStatus(answered);
+	}
 };
 
 struct Outcome {
@@ -75,7 +96,7 @@ private:
 	std::string Login(const std::string &bad);
 	Step Finish(Attempt attempt);
 	Step WaitFor(std::chrono::milliseconds pause);
-	bool MayRepeat(const Attempt &attempt) const;
+	bool MayRepeat(const Attempt &attempt, Verdict verdict) const;
 	std::chrono::milliseconds Delay(const Attempt &attempt) const;
 
 	ExchangeParts parts;
