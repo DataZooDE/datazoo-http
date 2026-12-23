@@ -39,6 +39,11 @@ constexpr size_t kMostReserved = size_t(64) << 20; // on the word of a site
 constexpr size_t kRoomOfCaller = size_t(128) << 10; // a body from this size on is allocated by the caller's thread
 constexpr const char *kOwnRequest = "x-datazoo-own"; // tells our request from the CONNECT to a proxy; never sent
 
+//! Has the time run out? The system may wake up a little early: Windows by up to one tick of its clock, 16 ms.
+bool IsUp(steady_clock::duration waited, milliseconds limit) {
+	return waited + milliseconds(20) >= limit;
+}
+
 template <class T, void (*FREE)(T *)>
 struct Free {
 	void operator()(T *p) const {
@@ -902,7 +907,7 @@ struct Work {
 				}
 				failure = Failure::TLS;
 				text = "no secure connection to " + origin.host + ": " +
-				       (took >= config->connect_timeout ? "no answer in time" : "the TLS handshake failed");
+				       (IsUp(took, config->connect_timeout) ? "no answer in time" : "the TLS handshake failed");
 				break;
 			default:
 				failure = Failure::CONNECT;
@@ -916,7 +921,7 @@ struct Work {
 			}
 		}
 		if (failure == Failure::NONE) {
-			const bool late = steady_clock::now() - last_progress >= config->read_timeout;
+			const bool late = IsUp(steady_clock::now() - last_progress, config->read_timeout);
 			if (handed_over < to_send || error == lib::Error::Write) {
 				failure = Failure::SEND;
 				if (early_status) { // the site did not want to read on
