@@ -40,6 +40,11 @@ struct Policy {
 	std::chrono::milliseconds longest_delay {30000};
 	//! A longer Retry-After is cut to this.
 	std::chrono::milliseconds longest_retry_after {60000};
+	//! A request that would have to wait longer than this for one pause, or for its turn, ends instead: with the answer that it has, or
+	//! with DEADLINE and the reason. For a caller whose user named a time-out.
+	std::chrono::milliseconds longest_wait = std::chrono::milliseconds::max();
+	//! Waits neither for a pause of the governor nor for a turn, and tells it nothing: for the few requests that clean up.
+	bool at_once = false;
 	//! Retry-After replaces the own delay, also with 0. True: only if it is longer.
 	bool retry_after_only_lengthens = false;
 	//! Spreads the own delays: 0.25 is up to a quarter more or less. Never a time that the site named.
@@ -117,6 +122,7 @@ private:
 	std::string authorization;
 	bool have_authorization = false;
 	bool renewed = false;
+	TimePoint waits_since = TimePoint::max(); // for a permit
 	int attempts = 0;
 	int failed_handshakes = 0;
 	Governor::Permit last_permit;

@@ -12,6 +12,7 @@ constexpr int64_t kCalmMs = 60000;     // undoes one cut
 constexpr int64_t kSpanMs = 10000;     // the peak of requests in flight is that of one or two of these
 constexpr int64_t kFirstPause = 500;
 constexpr int64_t kLongestPause = 30000;
+constexpr int64_t kNobodyAsks = 10000; // so long after a pause: the next throttle has nothing to do with it
 constexpr int64_t kGrowMs = 60000; // a window grows by one this often, also without requests: a throttle gets old
 constexpr int64_t kRecheck = 20; // all permits are out: one comes back any moment
 } // namespace
@@ -36,6 +37,9 @@ bool Governor::TryAcquire(int64_t now, Permit &permit, int64_t &wait_ms, bool br
 	if (now < not_before) {
 		wait_ms = not_before - now;
 		return false;
+	}
+	if (throttles > 0 && in_flight == 0 && now - kNobodyAsks >= std::max(not_before, released_at)) {
+		throttles = 0;
 	}
 	Age(now);
 	while (window != 0 && now - changed_at >= kGrowMs) {
@@ -96,6 +100,7 @@ void Governor::Slow(const Permit &permit, int64_t now) {
 void Governor::Release(const Permit &permit, Outcome outcome, int64_t now, int64_t retry_after_ms) {
 	Age(now);
 	in_flight--;
+	released_at = now;
 	if (outcome == Outcome::THROTTLED) {
 		if (permit.epoch == epoch) {
 			CutTo(std::min(Limit(), std::max(peak, previous_peak)) / 2, now);

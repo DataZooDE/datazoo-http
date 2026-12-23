@@ -106,6 +106,13 @@ moment, 50 successes a stream):
 | 8 at once | 28533 | 30179 | 109 | 9 |
 | 50 a second | 19181 | 21070 | 178 | 17 |
 
+- **A pause without `Retry-After`** doubles with every throttle in a row, from 0.5 s to 30 s. The row ends with a success, or if nobody
+  asked for 10 s after the pause was over: a query must not wait for what another one ran into long ago. In a simulation of an hour
+  without `Retry-After` (8 at once, 50 or 5 a second, 300 in a quarter of an hour, all refused; 16 streams and 1) that changed no number, because a scan
+  asks again at once.
+- **Who does not wait.** `Policy::longest_wait` ends a request whose pause or turn takes longer than its caller allows. `Policy::at_once` is
+  for the few requests that clean up: they take no permit.
+
 New: `TryAcquire` is called before
 a task is put on a thread, and a pause is a due time at which the request is submitted, never a sleep inside a task: with two
 pool threads, sleeping tasks delayed an unrelated scan from 0.1 s to 5.9 s. Limits are per login, site and extension in a process: each
