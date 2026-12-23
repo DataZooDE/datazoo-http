@@ -252,6 +252,9 @@ std::string RefreshGrant::Unused(const std::string &live) {
 Grant::Result RefreshGrant::Fetch(const std::string &live, const http::Canceller &canceller) {
 	const auto twice = provider.refresh_tokens_rotate ? Twice::NEVER : Twice::HARMLESS;
 	auto token = Unused(live);
+	if (token.empty() && twice == Twice::HARMLESS) { // refused before, but perhaps not for good: consent may have been given since
+		token = !live.empty() ? live : stored ? stored() : std::string();
+	}
 	for (int number = 1;; number++) {
 		// Marked before it is sent: a child process or a thread that never comes back must not lead to a second use.
 		if (token.empty() || (twice == Twice::NEVER && !store.Spend(identity, token))) {

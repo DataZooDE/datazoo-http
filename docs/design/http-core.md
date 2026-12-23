@@ -211,7 +211,8 @@ it gets each new refresh token through `Grant::Rotated`, in order.
 | the query is stopped | before sending: at once. After: the answer is awaited, up to `TokenAccess::timeout` |
 
 `Provider::refresh_tokens_rotate = false`, for a site that is known to keep its refresh tokens, makes a refresh repeatable like a read,
-and an outage then never costs the login. Before every refresh the product's storage is asked: a token in it that this process never sent
+and an outage then never costs the login. A token that was refused is sent again by the next call, as the reason may be gone (consent
+that an administrator has given since). Before every refresh the product's storage is asked: a token in it that this process never sent
 comes from another process and is newer than the own one.
 
 `Provider::errors_keep_refresh_token = true`, for a site that rotates but answers 5xx (or a maintenance page) before it has acted: such an

@@ -32,7 +32,8 @@ struct Provider {
 	//! Some sites want the scope also when a code is exchanged or a token refreshed. Client credentials always send it.
 	bool scope_in_every_request = false;
 	//! May a refresh replace the refresh token? Then one is never sent again once it may have arrived: a site can take the second use
-	//! for a theft and end the login. False only for a site that is known to keep them; there a refresh is repeated like a read.
+	//! for a theft and end the login. False only for a site that is known to keep them; there a refresh is repeated like a read,
+	//! and a refused token is sent again by the next call: the reason may be gone.
 	bool refresh_tokens_rotate = true;
 	//! For a site that rotates: does a complete answer without tokens (5xx, a maintenance page) mean that it did not use the refresh
 	//! token? Then the login stays, and the next call sends the token again; the same call never does. The risk: a gateway may

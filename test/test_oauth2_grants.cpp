@@ -283,11 +283,6 @@ TEST_CASE("a site that never rotates: a refresh is repeated like a read", "[oaut
 	CHECK(s.site.repeats[0] == Repeat::SAFE);
 	CHECK(s.site.bodies.size() == 3);
 
-	s.site.answers = {Refused("invalid_grant")};
-	CHECK(s.Failure("access-1").NeedsLogin());
-	CHECK(s.Failure("access-1").NeedsLogin());
-	CHECK(s.site.bodies.size() == 4);
-
 	Setup surprise({Tokens("access-1", "refresh-2"), Tokens("access-2")});
 	surprise.provider.refresh_tokens_rotate = false;
 	surprise.Token();
@@ -303,6 +298,35 @@ TEST_CASE("a site that never rotates: a refresh is repeated like a read", "[oaut
 	CHECK(away.Failure().problem == LoginProblem::UNAVAILABLE);
 	away.site.answers = {Tokens("access-1")};
 	CHECK(away.Token() == "access-1");
+}
+
+TEST_CASE("a site that never rotates may accept later what it refuses now", "[oauth2][refresh]") {
+	Setup s({Refused("invalid_grant", "consent is missing"), Refused("invalid_grant"), Tokens("access-1", "refresh-2")});
+	s.provider.refresh_tokens_rotate = false;
+	CHECK(s.Failure().NeedsLogin());
+	CHECK(s.site.bodies.size() == 1); // but not twice in one call
+	CHECK(s.Failure().NeedsLogin());
+	CHECK(s.Token() == "access-1"); // an administrator has consented
+	CHECK(s.Sent() == List {"refresh-1", "refresh-1", "refresh-1"});
+
+	// the newest token first, one from storage that was never sent before all
+	s.site.answers = {Refused("invalid_grant"), Tokens("access-2")};
+	CHECK(s.Failure("access-1").NeedsLogin());
+	CHECK(s.Sent().back() == "refresh-2");
+	CHECK(s.Token("access-1") == "access-2");
+	CHECK(s.Sent().back() == "refresh-2");
+	s.stored = "refresh-7";
+	s.site.answers = {Tokens("access-3")};
+	CHECK(s.Token("access-2") == "access-3");
+	CHECK(s.Sent().back() == "refresh-7");
+
+	// a login that has left the store starts again with the stored token, although that has been replaced
+	Setup forgotten({Tokens("access-1", "refresh-2"), Tokens("access-2")});
+	forgotten.provider.refresh_tokens_rotate = false;
+	forgotten.Token();
+	forgotten.store.Forget("login");
+	CHECK(forgotten.Token() == "access-2");
+	CHECK(forgotten.Sent() == List {"refresh-1", "refresh-1"});
 }
 
 TEST_CASE("stopping a query does not cost the login", "[oauth2][refresh][cancel]") {
