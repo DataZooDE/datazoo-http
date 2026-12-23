@@ -41,7 +41,8 @@ using HeaderList = std::vector<std::pair<std::string, std::string>>;
 
 //! May the request be sent twice? Said by the caller, never guessed from an answer.
 enum class Repeat {
-	SAFE,               // reads and idempotent requests
+	SAFE,               // reads
+	IDEMPOTENT,         // writes with the same result if they are done twice. Like SAFE, but one that is out is waited for, not cancelled
 	NOT_PROCESSED_ONLY, // only if the server cannot have acted on it
 	NEVER               // authorization codes, refresh tokens, JWT ids
 };

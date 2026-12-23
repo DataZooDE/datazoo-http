@@ -39,9 +39,11 @@ scripted transport and a fake clock: no sockets, no sleeping.
 
 ### Repeat: said by the caller, never guessed
 
-    enum class Repeat { SAFE, NOT_PROCESSED_ONLY, NEVER };
+    enum class Repeat { SAFE, IDEMPOTENT, NOT_PROCESSED_ONLY, NEVER };
 
-- `SAFE`: reads and idempotent requests. Repeated after a dropped connection, 429, 502, 503, 504.
+- `SAFE`: reads. Repeated after a dropped connection, 429, 502, 503, 504.
+- `IDEMPOTENT`: writes with the same result if they are done twice, such as a PUT. Repeated and pooled like a read, because a wrong guess
+  costs a repeat only. Once it is out, its answer is awaited: a stopped query should not leave a write whose end nobody knows.
 - `NOT_PROCESSED_ONLY` (default for every method except GET and HEAD): repeated only when the server cannot have acted: the
   connection failed before the request went out, or 429. 503 does not count: a gateway may send it after the write.
 - `NEVER`: authorization codes, refresh tokens, JWT ids. Always a fresh connection, returned to the caller on any failure.
@@ -54,6 +56,9 @@ API says more, for example with a code in the body:
 | `FINAL` | never |
 | `FAILED`: the site may have acted | only if `Repeat` allows a second time |
 | `REFUSED`: it has not acted | for all but `NEVER` |
+
+After a 401 the login is asked once for a better token: for `SAFE` and `IDEMPOTENT`, and for `NOT_PROCESSED_ONLY` if the judge calls the 401
+`REFUSED`. Without a better token a 401 is never repeated.
 
 `throttled` is a separate answer: whether all requests to the site slow down and pause. A 429 that concerns one object only is `REFUSED` and not
 `throttled`: that request waits, the others go on.

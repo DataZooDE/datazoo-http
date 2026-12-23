@@ -461,3 +461,56 @@ TEST_CASE("a refusal may concern the request only and spare the site", "[http][e
 		CHECK(w.governor.governor.TryAcquire(w.clock.now.time_since_epoch() / milliseconds(1), permit, wait) == !site_wide);
 	}
 }
+
+TEST_CASE("an idempotent write is repeated and pooled like a read, but waited for once it is out", "[http][exchange][idempotent]") {
+	for (auto &first : {Fail(Failure::CONNECT, Sent::NO), Fail(Failure::SEND, Sent::MAYBE), Fail(Failure::RECEIVE, Sent::YES), Answer(429),
+	                    Answer(502), Answer(503), Answer(504)}) {
+		World w({first, Answer(200)});
+		CHECK(w.Run(With(Repeat::IDEMPOTENT)).attempts == 2);
+	}
+
+	World pooled({Answer(200), Answer(200), Fail(Failure::SEND, Sent::MAYBE), Answer(200)});
+	pooled.canceller.stopped = [] { return false; };
+	pooled.policy.max_retries = 0;
+	pooled.Run();
+	pooled.Run(With(Repeat::IDEMPOTENT, "PUT"));
+	CHECK(pooled.site.sent[1].connection == 1);
+	CHECK(pooled.site.sent[0].cancellable);
+	CHECK_FALSE(pooled.site.sent[1].cancellable);
+	auto o = pooled.Run(With(Repeat::IDEMPOTENT, "PUT")); // closed while idle
+	CHECK(o.attempt.response.status == 200);
+	CHECK(o.attempts == 1);
+	CHECK(pooled.site.sent[3].connection == 2);
+
+	int asked = 0;
+	World stopped({Answer(503)});
+	stopped.canceller.stopped = [&] { return ++asked > 3; };
+	CHECK(stopped.Run(With(Repeat::IDEMPOTENT)).attempt.failure == Failure::CANCELLED); // in the pause
+}
+
+TEST_CASE("a refused token is replaced for a write that may be repeated, or if 401 is judged a refusal", "[http][exchange][idempotent][judge][login]") {
+	auto refusal = [](const Attempt &a) { return a.response.status == 401 ? Judgement {Verdict::REFUSED, false} : JudgeByStatus(a); };
+	struct Case {
+		Repeat repeat;
+		bool judged;
+		int status;
+	};
+	for (auto &c : {Case {Repeat::IDEMPOTENT, false, 200}, Case {Repeat::NOT_PROCESSED_ONLY, false, 401},
+	                Case {Repeat::NOT_PROCESSED_ONLY, true, 200}, Case {Repeat::NEVER, true, 401}}) {
+		INFO(static_cast<int>(c.repeat) << " " << c.judged);
+		Login login;
+		World w({Answer(401), Answer(200)});
+		w.login = &login;
+		w.policy.judge = c.judged ? refusal : std::function<Judgement(const Attempt &)>();
+		CHECK(w.Run(With(c.repeat)).attempt.response.status == c.status);
+		CHECK(w.site.sent.size() == (c.status == 200 ? 2 : 1));
+	}
+
+	Login same;
+	same.tokens = {"same"};
+	World hopeless({Answer(401)});
+	hopeless.login = &same;
+	hopeless.policy.judge = refusal;
+	hopeless.Run(With(Repeat::NOT_PROCESSED_ONLY));
+	CHECK(hopeless.site.sent.size() == 1); // without a better login a repeat changes nothing
+}

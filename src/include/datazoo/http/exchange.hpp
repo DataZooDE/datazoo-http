@@ -23,7 +23,7 @@ public:
 enum class Verdict {
 	FINAL,  // nothing
 	FAILED, // the site may or may not have acted: repeated if Request::repeat allows a second time
-	REFUSED // the site has not acted: repeated unless Request::repeat is NEVER
+	REFUSED // the site has not acted: repeated unless Request::repeat is NEVER. A 401 only if there is a better login, and then once
 };
 struct Judgement {
 	Verdict verdict = Verdict::FINAL;
@@ -93,6 +93,10 @@ public:
 	Outcome Run();
 
 private:
+	//! May the site act on the request twice?
+	bool Repeatable() const {
+		return request.repeat == Repeat::SAFE || request.repeat == Repeat::IDEMPOTENT;
+	}
 	std::string Login(const std::string &bad);
 	Step Finish(Attempt attempt);
 	Step WaitFor(std::chrono::milliseconds pause);

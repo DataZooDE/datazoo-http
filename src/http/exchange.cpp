@@ -169,12 +169,12 @@ bool Exchange::MayRepeat(const Attempt &a, Verdict verdict) const {
 	}
 	switch (a.failure) {
 	case Failure::NONE:
-		return verdict == Verdict::REFUSED || (verdict == Verdict::FAILED && request.repeat == Repeat::SAFE);
+		return a.response.status != 401 && (verdict == Verdict::REFUSED || (verdict == Verdict::FAILED && Repeatable()));
 	case Failure::RESOLVE:
 	case Failure::CONNECT:
 	case Failure::SEND:
 	case Failure::RECEIVE:
-		return request.repeat == Repeat::SAFE || a.sent == Sent::NO;
+		return Repeatable() || a.sent == Sent::NO;
 	default:
 		return false;
 	}
@@ -241,14 +241,14 @@ Exchange::Step Exchange::Advance() {
 	Held held(parts.governor, permit, parts.clock);
 	last_permit = permit;
 
-	// Anything but a read gets a connection of its own: on a used one, "closed while idle" and "closed after it acted" look
+	// What must not be done twice gets a connection of its own: on a used one, "closed while idle" and "closed after it acted" look
 	// the same.
-	const bool safe = request.repeat == Repeat::SAFE;
-	const auto key = safe ? PoolKey(parts.transport, request.origin, login) : std::string();
-	auto lease = safe ? parts.pool.Take(key, now) : ConnectionPool::Lease();
+	const bool repeatable = Repeatable();
+	const auto key = repeatable ? PoolKey(parts.transport, request.origin, login) : std::string();
+	auto lease = repeatable ? parts.pool.Take(key, now) : ConnectionPool::Lease();
 	bool reused = lease.connection != nullptr;
 	Canceller sending = canceller;
-	if (!safe) {
+	if (request.repeat != Repeat::SAFE) {
 		sending.stopped = nullptr; // a write that may have arrived is worth its answer
 	}
 	HeaderList extra;
@@ -281,12 +281,13 @@ Exchange::Step Exchange::Advance() {
 	             : fine           ? Governor::Outcome::SUCCESS
 	                              : Governor::Outcome::OTHER,
 	             asked.count() < 0 ? -1 : std::min(asked, policy.longest_retry_after).count());
-	if (safe && a.Answered() && a.reusable) {
+	if (repeatable && a.Answered() && a.reusable) {
 		parts.pool.Return(key, std::move(lease), parts.clock.Now());
 	}
 	lease = ConnectionPool::Lease();
 
-	if (login && safe && !renewed && a.Answered() && a.response.status == 401 && !a.sink_touched) {
+	const bool may_renew = repeatable || (request.repeat != Repeat::NEVER && judged.verdict == Verdict::REFUSED);
+	if (login && may_renew && !renewed && a.Answered() && a.response.status == 401 && !a.sink_touched) {
 		renewed = true;
 		auto better = Login(authorization);
 		if (better != authorization) {
