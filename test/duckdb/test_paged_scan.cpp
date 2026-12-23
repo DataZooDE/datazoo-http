@@ -567,3 +567,29 @@ TEST_CASE("queries that end at any moment leave nothing behind", "[scan][stress]
 		REQUIRE(Site(site).active == 0);
 	}
 }
+
+TEST_CASE("a request for a file follows DuckDB's rule for files", "[access]") {
+	Db db;
+	auto refused = [&](const std::string &path) {
+		try {
+			db.con.BeginTransaction();
+			RequireFileAccess(*db.con.context, path);
+			db.con.Rollback();
+			return std::string();
+		} catch (const std::exception &e) {
+			db.con.Rollback();
+			return duckdb::ErrorData(e).Message();
+		}
+	};
+	CHECK(refused("site://a/x").empty());
+	db.Do("SET allowed_directories='[site://a/]'");
+	db.Do("SET allowed_paths='[site://c/one]'");
+	db.Do("SET enable_external_access=false");
+	CHECK(refused("site://a/x").empty());
+	CHECK(refused("site://c/one").empty());
+	for (auto path : {"site://b/x", "site://ab", "site://c/two", "site://"}) {
+		INFO(path);
+		CHECK(refused(path) == "Permission Error: Cannot access file \"" + std::string(path) + "\" - file system operations are disabled by configuration");
+	}
+	CHECK_THAT(db.Error("SELECT * FROM read_text('/tmp/x')"), ContainsSubstring(refused("/tmp/x"))); // DuckDB's words
+}

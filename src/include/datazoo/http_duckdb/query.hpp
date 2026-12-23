@@ -13,6 +13,10 @@ namespace http {
 //! Throws PermissionException if enable_external_access is off. `who`: "Example cannot be reached".
 void RequireExternalAccess(duckdb::ClientContext &context, const std::string &who);
 
+//! For requests that stand for a file: DuckDB's own rule, so that allowed_directories and allowed_paths count. Throws the
+//! PermissionException of DuckDB's file system.
+void RequireFileAccess(duckdb::ClientContext &context, const std::string &path);
+
 //! Ctrl-C, max_execution_time and an error elsewhere in the query; `stop`: the scan itself is over (may be null).
 class QueryCanceller {
 public:

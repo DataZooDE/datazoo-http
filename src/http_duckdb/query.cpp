@@ -3,6 +3,8 @@
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/logging/logger.hpp"
+#include "duckdb/main/client_data.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb_compat.hpp"
 
 // Set by CMake from the DuckDB source tree. Not __has_include: that also finds the headers of a DuckDB in /usr/include.
@@ -18,6 +20,18 @@ void RequireExternalAccess(duckdb::ClientContext &context, const std::string &wh
 	if (duckdb_compat::TryGetContextSetting(context, "enable_external_access", value) && !value.IsNull() &&
 	    !value.GetValue<bool>()) {
 		throw duckdb::PermissionException("%s: enable_external_access is false in this session", who);
+	}
+}
+
+void RequireFileAccess(duckdb::ClientContext &context, const std::string &path) {
+	auto &config = duckdb::DBConfig::GetConfig(context);
+#if DATAZOO_HTTP_DUCKDB_2
+	const bool may = config.CanAccessFile(path, duckdb::FileType::FILE_TYPE_REGULAR, duckdb::ClientData::Get(context).file_opener.get());
+#else
+	const bool may = config.CanAccessFile(path, duckdb::FileType::FILE_TYPE_REGULAR);
+#endif
+	if (!may) {
+		throw duckdb::PermissionException("Cannot access file \"%s\" - file system operations are disabled by configuration", path);
 	}
 }
 
