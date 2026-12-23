@@ -2,7 +2,6 @@
 
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/parallel/interrupt.hpp"
-#include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/temporary_memory_manager.hpp"
 
@@ -11,6 +10,11 @@
 #endif
 #if DATAZOO_HTTP_DUCKDB_2
 #include "duckdb/common/serializer/async_task_queue.hpp"
+#else
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
 #endif
 
 namespace datazoo {
@@ -41,9 +45,6 @@ void TaskRunner::Run(std::function<void()> task) {
 	// see PageMemory.
 	impl->queue.Register(duckdb::make_uniq<Impl::Task>(std::move(task)), 0);
 }
-bool TaskRunner::Help() {
-	return false; // the queue does not offer it, and the async pool has threads of its own
-}
 void TaskRunner::Close() {
 	try {
 		impl->queue.Close();
@@ -64,43 +65,80 @@ void SetParked(duckdb::TableFunctionInput &input) {
 
 #else
 
+//! Not DuckDB's workers: a waiting scan holds one, perhaps the only one, so it would have to run tasks itself. It could then not
+//! return its rows before a request ended that is only read ahead, and that a LIMIT may never need.
 class TaskRunner::Impl {
 public:
-	struct Task : public duckdb::BaseExecutorTask {
-		std::function<void()> body;
-		Task(duckdb::TaskExecutor &executor, std::function<void()> body) : BaseExecutorTask(executor), body(std::move(body)) {
-		}
-		void ExecuteTask() override {
-			body();
-		}
-		std::string TaskType() const override {
-			return "HTTPRequest";
-		}
-	};
-	explicit Impl(duckdb::ClientContext &context, size_t) : executor(context) {
+	Impl(duckdb::ClientContext &, size_t at_once) : at_once(at_once) {
 	}
-	duckdb::TaskExecutor executor;
+	~Impl() {
+		Close();
+	}
+	void Run(std::function<void()> task) {
+		{
+			std::lock_guard<std::mutex> guard(lock);
+			tasks.push_back(std::move(task));
+			if (tasks.size() > idle && threads.size() < at_once) {
+				try {
+					threads.emplace_back([this] { Work(); });
+				} catch (...) {
+					if (threads.empty()) {
+						tasks.pop_back();
+						throw;
+					}
+				}
+			}
+		}
+		changed.notify_one();
+	}
+	void Close() {
+		{
+			std::lock_guard<std::mutex> guard(lock);
+			closed = true;
+		}
+		changed.notify_all();
+		for (auto &thread : threads) {
+			thread.join();
+		}
+		threads.clear();
+	}
+
+private:
+	void Work() {
+		std::unique_lock<std::mutex> guard(lock);
+		while (true) {
+			idle++;
+			changed.wait(guard, [this] { return closed || !tasks.empty(); });
+			idle--;
+			if (tasks.empty()) {
+				return;
+			}
+			auto task = std::move(tasks.front());
+			tasks.pop_front();
+			guard.unlock();
+			task();
+			task = nullptr; // what it holds goes before the lock is taken
+			guard.lock();
+		}
+	}
+
+	const size_t at_once;
+	std::mutex lock;
+	std::condition_variable changed;
+	std::deque<std::function<void()>> tasks;
+	std::vector<std::thread> threads; // started when they are needed, kept until the scan ends
+	size_t idle = 0;
+	bool closed = false;
 };
 
 bool TaskRunner::Available() const {
 	return true;
 }
 void TaskRunner::Run(std::function<void()> task) {
-	impl->executor.ScheduleTask(duckdb::make_uniq<Impl::Task>(impl->executor, std::move(task)));
-}
-bool TaskRunner::Help() {
-	duckdb::shared_ptr<duckdb::Task> task;
-	if (!impl->executor.GetTask(task)) {
-		return false;
-	}
-	task->Execute(duckdb::TaskExecutionMode::PROCESS_ALL);
-	return true;
+	impl->Run(std::move(task));
 }
 void TaskRunner::Close() {
-	try {
-		impl->executor.WorkOnTasks(); // ~TaskExecutor does not wait
-	} catch (...) { // NOLINT
-	}
+	impl->Close();
 }
 
 std::function<void()> ResumeCallback(const duckdb::TableFunctionInput &) {
