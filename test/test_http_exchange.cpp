@@ -1,0 +1,353 @@
+#include "http_script.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+using namespace script;
+
+namespace {
+struct Login : Authenticator {
+	Origin origin = ParseUrl("https://api.example.com").origin;
+	std::vector<std::string> tokens {"old", "new"};
+	std::vector<std::string> rejected;
+	size_t at = 0;
+	const Origin &For() const override {
+		return origin;
+	}
+	std::string Authorization(const std::string &bad, const Canceller &) override {
+		if (!bad.empty()) {
+			rejected.push_back(bad);
+			at = std::min(at + 1, tokens.size() - 1);
+		}
+		return tokens[at];
+	}
+	std::string Identity() const override {
+		return "user";
+	}
+};
+Request With(Repeat repeat, const std::string &method = "POST") {
+	auto r = World::Ask(method);
+	r.repeat = repeat;
+	return r;
+}
+} // namespace
+
+TEST_CASE("an answer ends the exchange, whatever its status", "[http][exchange]") {
+	for (int status : {200, 204, 301, 400, 403, 404, 409, 500, 501}) {
+		World w({Answer(status, {}, "body")});
+		auto o = w.Run();
+		CHECK(o.attempt.response.status == status);
+		CHECK(o.attempt.response.body == "body");
+		CHECK(o.attempts == 1);
+		CHECK(w.clock.slept.empty());
+		CHECK(w.governor.governor.InFlight() == 0);
+	}
+}
+
+TEST_CASE("a read is repeated after a drop and after 429, 502, 503, 504", "[http][exchange]") {
+	for (auto &first : {Fail(Failure::RESOLVE, Sent::NO), Fail(Failure::CONNECT, Sent::NO), Fail(Failure::SEND, Sent::MAYBE),
+	                    Fail(Failure::RECEIVE, Sent::YES), Answer(429), Answer(502), Answer(503), Answer(504)}) {
+		World w({first, Answer(200)});
+		auto o = w.Run();
+		INFO(first.response.status << " " << static_cast<int>(first.failure));
+		CHECK(o.attempt.response.status == 200);
+		CHECK(o.attempts == 2);
+		CHECK(w.clock.Slept() >= 500);
+	}
+}
+
+TEST_CASE("a write is repeated only if the server cannot have acted", "[http][exchange]") {
+	for (auto &first : {Fail(Failure::RESOLVE, Sent::NO), Fail(Failure::CONNECT, Sent::NO), Answer(429)}) {
+		World w({first, Answer(201)});
+		CHECK(w.Run(With(Repeat::NOT_PROCESSED_ONLY)).attempts == 2);
+	}
+	for (auto &first : {Fail(Failure::SEND, Sent::MAYBE), Fail(Failure::RECEIVE, Sent::YES), Answer(502), Answer(503), Answer(504)}) {
+		World w({first, Answer(201)});
+		auto o = w.Run(With(Repeat::NOT_PROCESSED_ONLY));
+		INFO(first.response.status << " " << static_cast<int>(first.failure));
+		CHECK(o.attempts == 1);
+		CHECK(o.attempt.sent == first.sent);
+		CHECK(w.site.sent.size() == 1);
+	}
+}
+
+TEST_CASE("a single-use request goes out once, on a connection of its own", "[http][exchange]") {
+	for (auto &first : {Fail(Failure::CONNECT, Sent::NO), Fail(Failure::RECEIVE, Sent::YES), Answer(429), Answer(503)}) {
+		World w({Answer(200), first, Answer(200)});
+		w.Run(); // leaves an idle connection
+		auto o = w.Run(With(Repeat::NEVER));
+		CHECK(o.attempts == 1);
+		CHECK(w.site.sent.size() == 2);
+		CHECK(w.site.sent[1].connection == 2);
+	}
+}
+
+TEST_CASE("only reads reuse connections", "[http][exchange][pool]") {
+	World w({Answer(200)});
+	w.Run();
+	w.Run();
+	w.Run(With(Repeat::NOT_PROCESSED_ONLY));
+	w.Run();
+	REQUIRE(w.site.sent.size() == 4);
+	CHECK(w.site.sent[1].connection == 1);
+	CHECK(w.site.sent[2].connection == 2);
+	CHECK(w.site.sent[3].connection == 1);
+	CHECK(w.site.closed == 1); // the write's
+}
+
+TEST_CASE("a connection the site closed while idle does not count as an attempt", "[http][exchange][pool]") {
+	World w({Answer(200), Fail(Failure::RECEIVE, Sent::MAYBE), Answer(200)});
+	w.policy.max_retries = 0;
+	w.Run();
+	auto o = w.Run();
+	CHECK(o.attempt.response.status == 200);
+	CHECK(o.attempts == 1);
+	CHECK(w.clock.slept.empty());
+	CHECK(w.site.sent[2].connection == 2);
+}
+
+TEST_CASE("a time-out on a reused connection does count", "[http][exchange][pool]") {
+	World w({Answer(200), Fail(Failure::RECEIVE, Sent::YES, 30000), Answer(200)});
+	w.policy.max_retries = 0;
+	w.Run();
+	CHECK(w.Run().attempt.failure == Failure::RECEIVE);
+}
+
+TEST_CASE("a connection that must not be reused is closed", "[http][exchange][pool]") {
+	auto last = Answer(200);
+	last.reusable = false;
+	World w({last});
+	w.Run();
+	CHECK(w.site.closed == 1);
+	CHECK(w.pool.Idle() == 0);
+}
+
+TEST_CASE("retries end, with the last answer", "[http][exchange]") {
+	World w({Answer(503)});
+	w.policy.max_retries = 3;
+	auto o = w.Run();
+	CHECK(o.attempts == 4);
+	CHECK(o.attempt.response.status == 503);
+}
+
+TEST_CASE("delays double up to a limit", "[http][exchange]") {
+	World w({Answer(502)});
+	w.policy.max_retries = 8;
+	w.Run();
+	CHECK(w.clock.Slept() == 500 + 1000 + 2000 + 4000 + 8000 + 16000 + 30000 + 30000);
+}
+
+TEST_CASE("Retry-After is obeyed, as seconds and as a date, up to a limit", "[http][exchange]") {
+	World a({Answer(429, {{"retry-after", "7"}}), Answer(200)});
+	a.Run();
+	CHECK(a.clock.Slept() == 7000);
+	World b({Answer(503, {{"retry-after", "Tue, 14 Nov 2023 22:13:32 GMT"}}), Answer(200)}); // 12 s after the clock's time
+	b.Run();
+	CHECK(b.clock.Slept() == 12000);
+	World c({Answer(429, {{"retry-after", "86400"}}), Answer(200)});
+	c.Run();
+	CHECK(c.clock.Slept() == 60000);
+
+	CHECK(ParseRetryAfter("0", 0).count() == 0);
+	CHECK(ParseRetryAfter("Tue, 14 Nov 2023 22:13:19 GMT", 1700000000).count() == 0); // past
+	for (auto bad : {"", "-1", "1.5", "soon", "7 s", "99999999999999999999", "Tue, 99 Nov 2023 22:13:19 GMT"}) {
+		INFO(bad);
+		CHECK(ParseRetryAfter(bad, 0).count() < 0);
+	}
+}
+
+TEST_CASE("a throttled site pauses every request to it", "[http][exchange][governor]") {
+	World w({Answer(429, {{"retry-after", "5"}}), Answer(200)});
+	w.policy.max_retries = 0;
+	CHECK(w.Run().attempt.response.status == 429);
+	CHECK(w.Run().attempt.response.status == 200); // another request
+	CHECK(w.clock.Slept() == 5000);
+}
+
+TEST_CASE("what cannot get better is not repeated", "[http][exchange]") {
+	for (auto f : {Failure::TLS, Failure::TOO_LARGE, Failure::SINK}) {
+		World w({Fail(f, Sent::NO), Answer(200)});
+		auto o = w.Run();
+		CHECK(o.attempts == 1);
+		CHECK(o.attempt.failure == f);
+	}
+	World touched({[] {
+		               auto a = Fail(Failure::RECEIVE, Sent::YES);
+		               a.sink_touched = true; // the caller already has the first part
+		               return a;
+	               }(),
+	               Answer(200)});
+	CHECK(touched.Run().attempts == 1);
+	World heavy({Answer(504), Answer(200)});
+	heavy.policy.give_up = [](const Attempt &a, int) { return a.response.status == 504; };
+	CHECK(heavy.Run().attempts == 1);
+}
+
+TEST_CASE("a user can stop a read in any wait, a write only before it goes out", "[http][exchange][cancel]") {
+	int asked = 0;
+	World w({Answer(503)});
+	w.canceller.stopped = [&] { return ++asked > 3; };
+	CHECK(w.Run().attempt.failure == Failure::CANCELLED);
+	for (auto t : w.clock.slept) {
+		CHECK(t <= 10); // no wait that does not ask
+	}
+
+	World before({Answer(200)});
+	before.canceller.stopped = [] { return true; };
+	auto o = before.Run(With(Repeat::NOT_PROCESSED_ONLY));
+	CHECK(o.attempt.failure == Failure::CANCELLED);
+	CHECK(o.attempt.sent == Sent::NO);
+	CHECK(before.site.sent.empty());
+
+	World write({Answer(200)});
+	write.canceller.stopped = [] { return false; };
+	write.Run(With(Repeat::NOT_PROCESSED_ONLY));
+	write.Run();
+	CHECK_FALSE(write.site.sent[0].cancellable); // a write that may have arrived is worth its answer
+	CHECK(write.site.sent[1].cancellable);
+}
+
+TEST_CASE("a deadline ends the waiting, not only the sending", "[http][exchange][cancel]") {
+	World w({Answer(429, {{"retry-after", "30"}}), Answer(200)});
+	w.canceller.deadline = w.clock.now + std::chrono::seconds(10);
+	auto o = w.Run();
+	CHECK(o.attempt.response.status == 429); // the answer there is, not a time-out without a reason
+	CHECK(w.clock.slept.empty());
+
+	World paused({Answer(200)});
+	Governor::Permit p;
+	int64_t wait;
+	REQUIRE(paused.governor.governor.TryAcquire(0, p, wait));
+	paused.governor.governor.Release(p, Governor::Outcome::THROTTLED, paused.clock.now.time_since_epoch() / milliseconds(1), 30000);
+	paused.canceller.deadline = paused.clock.now + std::chrono::seconds(10);
+	auto late = paused.Run();
+	CHECK(late.attempt.failure == Failure::DEADLINE);
+	CHECK(late.attempt.sent == Sent::NO);
+}
+
+TEST_CASE("Advance never sleeps and does one attempt at a time", "[http][exchange]") {
+	World w({Answer(503), Answer(200)});
+	Exchange e({w.site, w.pool, w.governor, w.clock}, World::Ask(), w.canceller, w.policy);
+	auto step = e.Advance();
+	CHECK_FALSE(step.done);
+	CHECK(w.site.sent.size() == 1);
+	CHECK(step.due == w.clock.now + milliseconds(500));
+	CHECK_FALSE(e.Advance().done); // too early: nothing is sent
+	CHECK(w.site.sent.size() == 1);
+	CHECK(w.governor.governor.InFlight() == 0); // nor held while waiting
+	w.clock.now = step.due;
+	CHECK(e.Advance().done);
+	CHECK(e.Take().attempts == 2);
+	CHECK(w.clock.slept.empty());
+}
+
+TEST_CASE("a login goes to its own origin only", "[http][exchange][login]") {
+	Login login;
+	World w({Answer(200)});
+	w.login = &login;
+	w.Run();
+	CHECK(w.site.sent[0].Authorization() == "old");
+	for (auto url : {"https://files.example.com/items", "http://api.example.com/items", "https://api.example.com:8443/items"}) {
+		w.Run(Request::Make("GET", ParseUrl(url)));
+		CHECK(w.site.sent.back().Authorization().empty());
+	}
+}
+
+TEST_CASE("a refused token is replaced once, for reads", "[http][exchange][login]") {
+	Login login;
+	World w({Answer(401), Answer(200)});
+	w.login = &login;
+	auto o = w.Run();
+	CHECK(o.attempt.response.status == 200);
+	CHECK(login.rejected == std::vector<std::string> {"old"});
+	CHECK(w.site.sent[1].Authorization() == "new");
+	CHECK(w.clock.slept.empty());
+
+	Login bad;
+	World always({Answer(401)});
+	always.login = &bad;
+	CHECK(always.Run().attempt.response.status == 401);
+	CHECK(always.site.sent.size() == 2);
+
+	Login fixed;
+	fixed.tokens = {"same"};
+	World same({Answer(401)});
+	same.login = &fixed;
+	same.Run();
+	CHECK(same.site.sent.size() == 1); // no better one: not asked again
+
+	Login write_login;
+	World write({Answer(401), Answer(200)});
+	write.login = &write_login;
+	CHECK(write.Run(With(Repeat::NOT_PROCESSED_ONLY)).attempt.response.status == 401);
+	CHECK(write.site.sent.size() == 1);
+}
+
+TEST_CASE("two logins never share a connection", "[http][exchange][pool][login]") {
+	struct Other : Login {
+		std::string Identity() const override {
+			return "other";
+		}
+	} other;
+	Login login;
+	World w({Answer(200)});
+	w.login = &login;
+	w.Run();
+	w.login = &other;
+	w.Run();
+	w.login = nullptr;
+	w.Run();
+	w.login = &login;
+	w.Run();
+	CHECK(w.site.sent[1].connection == 2);
+	CHECK(w.site.sent[2].connection == 3);
+	CHECK(w.site.sent[3].connection == 1);
+}
+
+TEST_CASE("a login that fails gives nothing away and holds no permit", "[http][exchange][login]") {
+	struct Broken : Login {
+		std::string Authorization(const std::string &, const Canceller &) override {
+			throw std::runtime_error("needs a new login");
+		}
+	} broken;
+	World w({Answer(200)});
+	w.login = &broken;
+	CHECK_THROWS_AS(w.Run(), std::runtime_error);
+	CHECK(w.site.sent.empty());
+	CHECK(w.governor.governor.InFlight() == 0);
+}
+
+TEST_CASE("a pool gives a connection to its key only, and drops old ones", "[http][pool]") {
+	FakeClock clock;
+	FakeSite site(clock);
+	auto origin = ParseUrl("https://h").origin;
+	ConnectionPool::Limits limits;
+	limits.idle_connections = 2;
+	int64_t process = 1;
+	ConnectionPool pool(limits, [&] { return process; });
+	auto now = clock.now;
+	auto put = [&](const std::string &key) { pool.Return(key, {site.Open(origin), now}, now); };
+	put("a");
+	CHECK_FALSE(pool.Take("b", now).connection);
+	CHECK(pool.Take("a", now).connection);
+	CHECK_FALSE(pool.Take("a", now).connection);
+	put("a");
+	put("a");
+	put("a"); // one too many
+	CHECK(pool.Idle() == 2);
+	CHECK_FALSE(pool.Take("a", now + std::chrono::seconds(31)).connection); // idle too long
+	CHECK(pool.Idle() == 0);
+	auto old = now - std::chrono::minutes(6);
+	pool.Return("a", {site.Open(origin), old}, now); // open too long
+	CHECK(pool.Idle() == 0);
+
+	SECTION("after a fork the parent's connections are neither used nor closed") {
+		put("a");
+		auto closed = site.closed;
+		process = 2;
+		CHECK_FALSE(pool.Take("a", now).connection);
+		CHECK(pool.Idle() == 0);
+		CHECK(site.closed == closed);
+		put("a");
+		CHECK(pool.Take("a", now).connection);
+	}
+}

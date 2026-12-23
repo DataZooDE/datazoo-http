@@ -1,0 +1,95 @@
+#pragma once
+// The loop around an attempt: permit, connection, attempt, judge, wait, repeat.
+#include "datazoo/http/governor.hpp"
+#include "datazoo/http/pool.hpp"
+#include "datazoo/http/transport.hpp"
+
+namespace datazoo {
+namespace http {
+
+//! The login for one origin. Exchange asks it only for requests to that origin.
+class Authenticator {
+public:
+	virtual ~Authenticator() = default;
+	virtual const Origin &For() const = 0;
+	//! The value of the Authorization header; empty for none. `rejected`: the value a site has just refused with 401, or empty.
+	//! Returning the same value again means there is no better one. May throw; the exception reaches the caller of Exchange.
+	virtual std::string Authorization(const std::string &rejected, const Canceller &canceller) = 0;
+	//! Whose login it is, as a hash; part of the pool key.
+	virtual std::string Identity() const = 0;
+};
+
+struct Policy {
+	int max_retries = 5;
+	std::chrono::milliseconds first_delay {500};
+	std::chrono::milliseconds longest_delay {30000};
+	//! A longer Retry-After is cut to this.
+	std::chrono::milliseconds longest_retry_after {60000};
+	//! Asked before a repeat: true hands the attempt to the caller instead (a page that is too heavy will not get lighter).
+	std::function<bool(const Attempt &attempt, int number)> give_up;
+};
+
+struct Outcome {
+	Attempt attempt; // the last one
+	int attempts = 0;
+};
+
+class Clock {
+public:
+	virtual ~Clock() = default;
+	virtual TimePoint Now() = 0;
+	//! Seconds since 1970, for a Retry-After that names a date.
+	virtual int64_t UnixSeconds() = 0;
+	virtual void Sleep(std::chrono::milliseconds time) = 0;
+	static Clock &System();
+};
+
+struct ExchangeParts {
+	Transport &transport;
+	ConnectionPool &pool;
+	SharedGovernor &governor;
+	Clock &clock;
+};
+
+//! One request until it is answered or given up. Advance() never sleeps, so a scan can put the pause anywhere but on a thread.
+class Exchange {
+public:
+	//! Throws std::invalid_argument for a request that must not go out. `login` may be null.
+	Exchange(ExchangeParts parts, Request request, Canceller canceller, Policy policy = Policy(), Authenticator *login = nullptr);
+
+	struct Step {
+		bool done = false;
+		TimePoint due; // not done: call again then
+	};
+	//! At most one attempt.
+	Step Advance();
+	//! After done.
+	Outcome Take();
+	//! Advance until done, sleeping in between.
+	Outcome Run();
+
+private:
+	Step Finish(Attempt attempt);
+	Step WaitFor(std::chrono::milliseconds pause);
+	bool MayRepeat(const Attempt &attempt) const;
+	std::chrono::milliseconds Delay(const Attempt &attempt) const;
+
+	ExchangeParts parts;
+	Request request;
+	Canceller canceller;
+	Policy policy;
+	Authenticator *login;
+	std::string authorization;
+	bool have_authorization = false;
+	bool renewed = false;
+	int attempts = 0;
+	bool finished = false;
+	TimePoint not_before = TimePoint::min();
+	Attempt last;
+};
+
+//! Seconds or an HTTP date; negative if it is neither.
+std::chrono::milliseconds ParseRetryAfter(const std::string &value, int64_t unix_seconds);
+
+} // namespace http
+} // namespace datazoo

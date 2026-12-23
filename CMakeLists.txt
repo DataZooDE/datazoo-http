@@ -45,6 +45,11 @@ set(DATAZOO_OAUTH2_PURE_SOURCES
     src/oauth2_browser.cpp
     src/oauth2_callback_handler.cpp
     src/oauth2_url_pure.cpp
+    src/http/request.cpp
+    src/http/redactor.cpp
+    src/http/governor.cpp
+    src/http/pool.cpp
+    src/http/exchange.cpp
 )
 
 # DuckDB-coupled sources: need duckdb.hpp and/or DuckDB's vendored httplib.
