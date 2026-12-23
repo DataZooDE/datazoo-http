@@ -57,6 +57,18 @@ TEST_CASE("only the exact path, method and host", "[oauth2][callback]") {
 	}
 }
 
+TEST_CASE("a browser leaves out port 80", "[oauth2][callback]") {
+	const std::string head = "GET /cb?code=c&state=St4te-_x HTTP/1.1\r\nHost: localhost";
+	auto read = [&](const std::string &port, const std::string &own) {
+		return ReadCallback(head + port + "\r\n\r\n", "localhost" + own, "/cb", "St4te-_x").kind;
+	};
+	CHECK(read("", ":80") == Callback::CODE);
+	CHECK(read(":80", ":80") == Callback::CODE);
+	CHECK(read("", ":8080") == Callback::MALFORMED);
+	CHECK(read("", ":180") == Callback::MALFORMED);
+	CHECK(ReadCallback(head + "\r\n\r\n", "127.0.0.1:80", "/cb", "St4te-_x").kind == Callback::MALFORMED);
+}
+
 TEST_CASE("a malformed request is not read any further", "[oauth2][callback]") {
 	const std::string good = Get("/cb?code=c&state=St4te-_x");
 	REQUIRE(Read(good).kind == Callback::CODE);

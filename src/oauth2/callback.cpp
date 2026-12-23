@@ -135,7 +135,8 @@ Callback ReadCallback(const std::string &head, const std::string &host, const st
 		}
 		if (SameName(name, "Host")) {
 			hosts++;
-			if (!SameName(value, host)) { // a foreign name that was made to point here
+			// a foreign name that was made to point here; browsers leave out the port 80
+			if (!SameName(value, host) && !SameName(value + ":80", host)) {
 				return Only(Callback::MALFORMED);
 			}
 		}
