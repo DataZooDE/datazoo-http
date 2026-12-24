@@ -296,7 +296,7 @@ Exchange::Step Exchange::Advance() {
 		if (policy.observe) {
 			policy.observe(request, a);
 		}
-		const bool dropped = (a.failure == Failure::SEND || a.failure == Failure::RECEIVE) && a.response.status == 0 && !a.sink_touched;
+		const bool dropped = (a.failure == Failure::SEND || a.failure == Failure::RECEIVE) && !a.timed_out && a.response.status == 0 && !a.sink_touched;
 		if (repeatable && reused && dropped && a.took < kClosedWhileIdle && !canceller.Stopped()) {
 			lease = ConnectionPool::Lease();
 			reused = false;

@@ -132,6 +132,16 @@ TEST_CASE("a time-out on a reused connection does count", "[http][exchange][pool
 	CHECK(w.Run().attempt.failure == Failure::RECEIVE);
 }
 
+TEST_CASE("a short time-out on a reused connection is not taken for one that was closed while idle", "[http][exchange][pool]") {
+	auto late = Fail(Failure::RECEIVE, Sent::MAYBE, 200);
+	late.timed_out = true;
+	World w({Answer(200), late, Answer(200)});
+	w.policy.max_retries = 0;
+	w.Run();
+	CHECK(w.Run().attempt.failure == Failure::RECEIVE);
+	CHECK(w.site.sent.size() == 2);
+}
+
 TEST_CASE("a connection that must not be reused is closed", "[http][exchange][pool]") {
 	auto last = Answer(200);
 	last.reusable = false;
