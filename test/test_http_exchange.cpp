@@ -267,6 +267,20 @@ TEST_CASE("a user can stop a read in any wait, a write only before it goes out",
 	CHECK(write.site.sent[1].cancellable);
 }
 
+TEST_CASE("a request can be left when the user stops it, and is not sent twice for that", "[http][exchange][cancel]") {
+	for (auto repeat : {Repeat::NOT_PROCESSED_ONLY, Repeat::NEVER, Repeat::IDEMPOTENT}) {
+		World w({Fail(Failure::CANCELLED, Sent::MAYBE), Answer(200)});
+		w.canceller.stopped = [] { return false; };
+		auto r = With(repeat);
+		r.leave_when_stopped = true;
+		auto o = w.Run(r);
+		CHECK(w.site.sent[0].cancellable);
+		CHECK(o.attempts == 1);
+		CHECK(o.attempt.failure == Failure::CANCELLED);
+		CHECK(o.attempt.sent == Sent::MAYBE); // the server may have acted
+	}
+}
+
 TEST_CASE("a deadline ends the waiting, not only the sending", "[http][exchange][cancel]") {
 	World w({Answer(429, {{"retry-after", "30"}}), Answer(200)});
 	w.canceller.deadline = w.clock.now + std::chrono::seconds(10);

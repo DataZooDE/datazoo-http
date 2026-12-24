@@ -71,6 +71,9 @@ struct Request {
 	//! For Repeat::NEVER: a kept connection will do. If the site had closed it, that is a failure for the caller like any other; it
 	//! must be able to find out what arrived.
 	bool pooled = false;
+	//! Once a request that is not SAFE is out, its answer is waited for, also by a stopped query. True: it is not, for a request
+	//! whose answer nobody needs then, such as a question to a paid model. Sent then says whether the server may have acted.
+	bool leave_when_stopped = false;
 	bool brief = false;                       // metadata, tokens: see Governor::TryAcquire
 
 	//! Instead of `body`: reads up to `size` bytes at `offset`. By offset, so that a repeated request can start again.
