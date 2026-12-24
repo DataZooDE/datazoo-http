@@ -39,6 +39,10 @@ constexpr size_t kMostReserved = size_t(64) << 20; // on the word of a site
 constexpr size_t kRoomOfCaller = size_t(128) << 10; // a body from this size on is allocated by the caller's thread
 constexpr const char *kOwnRequest = "x-datazoo-own"; // tells our request from the CONNECT to a proxy; never sent
 
+//! OpenSSL 1.1 to 3 clean up when the process exits. A worker that was left behind may still be in it then, and the program would end
+//! with a crash. Only the first use of OpenSSL in the process can say no, so this runs when the library is loaded.
+[[maybe_unused]] const int kNoCleanupAtExit = OPENSSL_init_crypto(OPENSSL_INIT_NO_ATEXIT, nullptr);
+
 //! Has the time run out? The system may wake up a little early: Windows by up to one tick of its clock, 16 ms.
 bool IsUp(steady_clock::duration waited, milliseconds limit) {
 	return waited + milliseconds(20) >= limit;
