@@ -39,6 +39,44 @@ TEST_CASE("without a throttle the largest active scan is the limit", "[governor]
 	CHECK(g.Window() == 0);
 }
 
+TEST_CASE("the smallest active scan is the limit, if that is what the numbers mean", "[governor]") {
+	Governors all(0, Ceiling::SMALLEST);
+	auto &g = all.Of({"https", "api.example.com", 443}, "login").governor;
+	CHECK(g.Limit() == 1);
+	g.AddScan(8);
+	CHECK(g.Limit() == 8);
+	auto held = Fill(g, 0);
+	CHECK(held.size() == 8);
+	g.AddScan(1);
+	CHECK(g.Limit() == 1);
+	for (int i = 0; i < 7; i++) { // those that are out may end, but no new one starts beside them
+		g.Release(held[i], Outcome::SUCCESS, 1);
+		CHECK(Fill(g, 1).empty());
+	}
+	g.Release(held[7], Outcome::SUCCESS, 1);
+	auto one = Fill(g, 2);
+	CHECK(one.size() == 1);
+	g.Release(one[0], Outcome::SUCCESS, 3);
+	g.RemoveScan(1);
+	CHECK(g.Limit() == 8);
+}
+
+TEST_CASE("a small scan does not make the governor forget a throttle", "[governor]") {
+	Governor g(Ceiling::SMALLEST);
+	g.AddScan(8);
+	for (auto &p : Fill(g, 0)) {
+		g.Release(p, Outcome::THROTTLED, 10, 0);
+	}
+	REQUIRE(g.Limit() == 4);
+	g.AddScan(1);
+	Governor::Permit p;
+	int64_t wait;
+	REQUIRE(g.TryAcquire(20, p, wait));
+	g.Release(p, Outcome::SUCCESS, 21);
+	g.RemoveScan(1);
+	CHECK(g.Limit() == 5); // one success, one stream more; not all of them
+}
+
 TEST_CASE("a throttle halves what was in flight, and one burst counts once", "[governor]") {
 	Governor g;
 	g.AddScan(8);
