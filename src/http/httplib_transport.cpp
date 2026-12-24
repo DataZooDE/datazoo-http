@@ -250,6 +250,7 @@ struct Flight {
 	Failure failure = Failure::NONE;
 	std::string error;
 	bool distrusted = false;
+	bool timed_out = false;
 	bool reusable = false;
 
 	void Shutdown() {
@@ -887,6 +888,7 @@ struct Work {
 		auto text = reason_text;
 		if (failure == Failure::NONE && !out) {
 			const auto status = std::to_string(answer.status);
+			const bool late = error == lib::Error::ConnectionTimeout || IsUp(took, config->connect_timeout);
 			switch (error) {
 			case lib::Error::SSLServerVerification:
 			case lib::Error::SSLLoadingCerts:
@@ -907,10 +909,12 @@ struct Work {
 				}
 				failure = Failure::TLS;
 				text = "no secure connection to " + origin.host + ": " +
-				       (IsUp(took, config->connect_timeout) ? "no answer in time" : "the TLS handshake failed");
+				       (late ? "no answer in time" : "the TLS handshake failed");
+				flight->timed_out = late;
 				break;
 			default:
 				failure = Failure::CONNECT;
+				flight->timed_out = late && answer.status <= 0;
 				if (!through_proxy) {
 					text = "cannot connect to " + Where() + (error == lib::Error::ConnectionTimeout ? ": no answer in time" : "");
 				} else if (answer.status > 0) {
@@ -922,6 +926,7 @@ struct Work {
 		}
 		if (failure == Failure::NONE) {
 			const bool late = IsUp(steady_clock::now() - last_progress, config->read_timeout);
+			flight->timed_out = late;
 			if (handed_over < to_send || error == lib::Error::Write) {
 				failure = Failure::SEND;
 				if (early_status) { // the site did not want to read on
@@ -987,7 +992,9 @@ private:
 		if (!client || !client->http->is_socket_open() || client->Unasked()) {
 			auto names = shared->Names().Resolve(through_proxy ? config.proxy_host : host, canceller, start + config.connect_timeout);
 			if (names.failure != Failure::NONE) {
-				return Failed(names.failure, names.error);
+				auto a = Failed(names.failure, names.error);
+				a.timed_out = names.timed_out;
+				return a;
 			}
 			names.addresses.resize(std::min(names.addresses.size(), kMostAddresses));
 			addresses = std::move(names.addresses);
@@ -1119,6 +1126,7 @@ private:
 			a.failure = flight.failure;
 			a.error = flight.error;
 			a.distrusted = flight.distrusted;
+			a.timed_out = flight.timed_out;
 			a.reusable = flight.reusable && !stopping;
 		} else {
 			worker.detach();
@@ -1130,6 +1138,7 @@ private:
 		}
 		if (repeated) {
 			a.failure = Failure::RECEIVE;
+			a.timed_out = false;
 			a.error = origin.host + " closed the connection before it answered";
 		} else if (stopping && !finished && (!done || a.failure != Failure::NONE)) {
 			auto over = Over(by_caller);

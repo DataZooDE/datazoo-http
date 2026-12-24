@@ -18,6 +18,7 @@ public:
 		std::vector<std::string> addresses;
 		Failure failure = Failure::NONE; // RESOLVE, CANCELLED or DEADLINE
 		std::string error;
+		bool timed_out = false; // with RESOLVE: see Attempt
 	};
 	//! Waits until `give_up` at the latest (RESOLVE).
 	Answer Resolve(const std::string &host, const Canceller &canceller, TimePoint give_up);

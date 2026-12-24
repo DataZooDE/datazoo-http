@@ -213,16 +213,26 @@ TEST_CASE("closing never waits for the peer", "[http][transport]") {
 }
 
 TEST_CASE("time-outs", "[http][transport]") {
-	auto phase = GENERATE("tls", "headers", "body");
+	const std::string phase = GENERATE(from_range(std::begin(kPhases), std::end(kPhases)));
+	if (!Hanging::Possible(phase)) {
+		SKIP("no way to make a connection hang on this system");
+	}
 	Hanging h(phase);
 	h.config.connect_timeout = milliseconds(200);
 	h.config.read_timeout = milliseconds(200);
 	const auto start = steady_clock::now();
 	auto a = Once(h.config, h.request);
 	INFO(phase << ": " << a.error);
-	CHECK(a.failure == (phase == std::string("tls") ? Failure::TLS : Failure::RECEIVE));
+	CHECK(a.failure == (phase == "dns"                           ? Failure::RESOLVE
+	                    : phase == "connect" || phase == "proxy" ? Failure::CONNECT
+	                    : phase == "tls"                         ? Failure::TLS
+	                    : phase == "upload"                      ? Failure::SEND
+	                                                             : Failure::RECEIVE));
 	CHECK(a.sent == h.sent);
-	CHECK(Contains(a.error, "in time"));
+	CHECK(a.timed_out);
+	if (phase != "proxy") {
+		CHECK(Contains(a.error, "in time"));
+	}
 	CHECK(Since(start) >= 195);
 	CHECK(Since(start) < 1500);
 }
@@ -262,6 +272,7 @@ TEST_CASE("how far a failed request got", "[http][transport]") {
 		c.lookup = [](const std::string &) -> std::vector<std::string> { throw std::runtime_error("no such host"); };
 		auto a = Once(c, Request::Make("GET", ParseUrl("https://nowhere.example/")));
 		CHECK(a.failure == Failure::RESOLVE);
+		CHECK(!a.timed_out);
 		CHECK(a.sent == Sent::NO);
 		CHECK(a.error == "cannot find the host nowhere.example: no such host");
 	}
@@ -273,6 +284,7 @@ TEST_CASE("how far a failed request got", "[http][transport]") {
 		}
 		auto a = Once(Config(), Request::Make("GET", ParseUrl("https://localhost:" + std::to_string(port) + "/")));
 		CHECK(a.failure == Failure::CONNECT);
+		CHECK(!a.timed_out);
 		CHECK(a.sent == Sent::NO);
 		CHECK(a.error == "cannot connect to localhost:" + std::to_string(port));
 	}
@@ -283,6 +295,7 @@ TEST_CASE("how far a failed request got", "[http][transport]") {
 		});
 		auto a = Once(Config(), Get(s));
 		CHECK(a.failure == Failure::RECEIVE);
+		CHECK(!a.timed_out);
 		CHECK(a.sent == Sent::MAYBE);
 		CHECK(a.response.status == 0);
 	}
@@ -296,6 +309,7 @@ TEST_CASE("how far a failed request got", "[http][transport]") {
 		r.body.assign(50000000, 'x');
 		auto a = Once(Config(), r);
 		CHECK(a.failure == Failure::SEND);
+		CHECK(!a.timed_out);
 		CHECK(a.sent == Sent::MAYBE);
 	}
 	SECTION("answered during an upload, but not to the end") {
@@ -309,6 +323,7 @@ TEST_CASE("how far a failed request got", "[http][transport]") {
 		r.body.assign(50000000, 'x');
 		auto a = Once(Config(), r);
 		CHECK(a.failure == Failure::SEND);
+		CHECK(!a.timed_out);
 #ifdef _WIN32
 		if (a.error.find("413") == std::string::npos) { // Windows drops an answer that nobody has read when the site resets the connection
 			return;
@@ -327,6 +342,7 @@ TEST_CASE("how far a failed request got", "[http][transport]") {
 		});
 		auto a = Once(Config(), Get(s));
 		CHECK(a.failure == Failure::RECEIVE);
+		CHECK(!a.timed_out);
 		CHECK(a.sent == Sent::MAYBE);
 	}
 }

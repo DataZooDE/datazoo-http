@@ -154,6 +154,7 @@ Resolver::Answer Resolver::Resolve(const std::string &host, const Canceller &can
 			return fail(Failure::DEADLINE, "no answer in time");
 		}
 		if (now >= give_up) {
+			out.timed_out = true;
 			return fail(Failure::RESOLVE, "no answer in time");
 		}
 		if (!search || !search->done) {
