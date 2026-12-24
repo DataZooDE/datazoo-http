@@ -1,5 +1,6 @@
 #pragma once
-// What a request inherits from the DuckDB query it is made for: when to stop, whether it is allowed, where it is logged.
+// What a request inherits from the DuckDB query it is made for: when to stop, whether it is allowed, where it is logged. The last two also
+// for requests without a query.
 #include "datazoo/http/redactor.hpp"
 #include "datazoo/http/transport.hpp"
 
@@ -13,6 +14,8 @@ namespace http {
 
 //! Throws PermissionException if enable_external_access is off. `who`: "Example cannot be reached".
 void RequireExternalAccess(duckdb::ClientContext &context, const std::string &who);
+//! For threads of a host program, which have no query. The caller sees to it that the database stays open.
+void RequireExternalAccess(duckdb::DatabaseInstance &db, const std::string &who);
 
 //! For requests that stand for a file: DuckDB's own rule, so that allowed_directories and allowed_paths count. Throws the
 //! PermissionException of DuckDB's file system.
@@ -46,6 +49,8 @@ private:
 //! `redactor` may be null. `logger`: the one of the context when the scan began. It is replaced, and freed, after each
 //! statement, so other connections must not ask a context for it.
 void LogAttempt(duckdb::Logger &logger, const Redactor *redactor, const Request &request, const Attempt &attempt);
+//! The same entry for a request without a query, with DuckDB's context id of the database. Any thread, while the database is open.
+void LogAttempt(duckdb::DatabaseInstance &db, const Redactor *redactor, const Request &request, const Attempt &attempt);
 
 } // namespace http
 } // namespace datazoo

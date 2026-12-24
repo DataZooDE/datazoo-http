@@ -3,6 +3,8 @@
 // except the system's trust store.
 #include "datazoo/http/resolver.hpp"
 
+#include <optional>
+
 namespace datazoo {
 namespace http {
 
@@ -12,6 +14,10 @@ struct TransportConfig {
 	std::string client_cert_pem; // the certificate, then its intermediates
 	std::string client_key_pem;  // not encrypted
 	bool verify_server = true;   // certificate and host name
+	//! The site's own certificate. If set, a site is accepted only with exactly this one, whatever its authority, names and dates are;
+	//! `ca_pem` and `verify_server` then do not matter, and http:// is refused. For a peer whose certificate is known in advance, such
+	//! as a server in the same process.
+	std::optional<std::string> pinned_cert_pem;
 
 	std::string proxy_host; // empty: none. An http:// proxy; https requests go through CONNECT
 	int proxy_port = 0;

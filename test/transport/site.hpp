@@ -88,10 +88,10 @@ public:
 	std::string Cert() const {
 		return Text(cert);
 	}
-	//! `names`: "DNS:localhost,IP:127.0.0.1"
-	Pem Issue(const char *name, const std::string &names) const {
-		auto k = NewKey();
-		auto c = Make(name, k, names, false, cert, key);
+	//! `names`: "DNS:localhost,IP:127.0.0.1". `same_key`: another certificate for the key of that one. `ends`: in seconds from now.
+	Pem Issue(const char *name, const std::string &names, const Pem *same_key = nullptr, long ends = 86400) const {
+		auto k = same_key ? ReadKey(same_key->key) : NewKey();
+		auto c = Make(name, k, names, false, cert, key, ends);
 		auto bio = BIO_new(BIO_s_mem());
 		PEM_write_bio_PrivateKey(bio, k, nullptr, nullptr, 0, nullptr, nullptr);
 		Pem out {Text(c), Drain(bio)};
@@ -128,6 +128,12 @@ private:
 		}
 		return k;
 	}
+	static EVP_PKEY *ReadKey(const std::string &pem) {
+		auto bio = BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size()));
+		auto k = PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr);
+		BIO_free(bio);
+		return k;
+	}
 	static std::string Text(X509 *c) {
 		auto bio = BIO_new(BIO_s_mem());
 		PEM_write_bio_X509(bio, c);
@@ -143,13 +149,14 @@ private:
 		X509_add_ext(c, e, -1);
 		X509_EXTENSION_free(e);
 	}
-	static X509 *Make(const char *name, EVP_PKEY *k, const std::string &names, bool authority, X509 *issuer, EVP_PKEY *issuer_key) {
+	static X509 *Make(const char *name, EVP_PKEY *k, const std::string &names, bool authority, X509 *issuer, EVP_PKEY *issuer_key,
+	                  long ends = 86400) {
 		static std::atomic<long> serial {1};
 		auto c = X509_new();
 		X509_set_version(c, 2);
 		ASN1_INTEGER_set(X509_get_serialNumber(c), serial++);
 		X509_gmtime_adj(X509_getm_notBefore(c), -3600);
-		X509_gmtime_adj(X509_getm_notAfter(c), 86400);
+		X509_gmtime_adj(X509_getm_notAfter(c), ends);
 		X509_set_pubkey(c, k);
 		auto subject = X509_NAME_new();
 		X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char *>(name), -1, -1, 0);

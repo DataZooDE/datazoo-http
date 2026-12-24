@@ -74,7 +74,7 @@ sends 0 while it is still busy. `jitter` spreads the own delays, for many proces
 
 ### Pool
 
-- Key: origin, login identity, TLS settings (CA, client certificate fingerprint, verification), proxy. Stored as a hash,
+- Key: origin, login identity, TLS settings (CA, client certificate, verification, pinned certificate), proxy. Stored as a hash,
   because the pool outlives secrets.
 - `NOT_PROCESSED_ONLY` and `NEVER` requests take a fresh connection: on a reused one, "closed while idle" and "closed after
   it acted" look the same.
@@ -136,6 +136,14 @@ sessions. Signed URLs are sent byte for byte.
   that goes on where it stopped has to know whether it gets the rest (206) or the whole file (200).
 - Header names, values and targets with CR, LF, NUL or other control characters are refused before anything is sent.
 - TLS 1.2 or newer, verification on. Turning it off needs an explicitly named setting of the product.
+- `TransportConfig::pinned_cert_pem` accepts a site only with exactly that certificate, instead of checking authority and name. The whole
+  certificate is compared, not its key, after every handshake; sessions are never resumed, and the certificate is part of the pool's key. It is
+  for a peer that is known in advance, such as a server in the same process, whose certificate often does not name the address it is
+  reached at.
+  - An expired one is accepted: the dates say how long an authority vouches for it, and none is asked.
+  - It wins over `verify_server = false` and `ca_pem`, and http:// is refused. The other TLS rules stay.
+  - A text that is empty, unreadable or holds several certificates is an error when the transport is made. A chain file is therefore refused: the
+    caller picks the site's own certificate.
 
 ## datazoo_http_duckdb
 
@@ -146,6 +154,9 @@ sessions. Signed URLs are sent byte for byte.
   statement: reading it from another connection crashed DuckDB. DuckDB marks such files with `FILE_FLAGS_MULTI_CLIENT_ACCESS`.
 - `RequireExternalAccess` before any request; credential files are read through DuckDB's file system.
 - Requests appear in DuckDB's HTTP log with redacted URLs and without header values.
+- `RequireExternalAccess` and `LogAttempt` also take a `DatabaseInstance`, for threads of a host program that have no query: the same rule and
+  the same entry, which has the context id of the database. Such a thread must not create or keep a `ClientContext`; its requests end by their
+  deadline. The host stops its threads before the database closes.
 - `PagedScan`: products implement `PageSource` and get cancellation, read-ahead, memory bounds and both DuckDB lines.
 
       struct PageSource {                       // one per range; used by one thread at a time

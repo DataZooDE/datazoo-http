@@ -15,11 +15,24 @@
 namespace datazoo {
 namespace http {
 
-void RequireExternalAccess(duckdb::ClientContext &context, const std::string &who) {
+namespace {
+//! Has it been switched off? `holder`: a query's context or the database.
+template <class HOLDER>
+bool NoExternalAccess(HOLDER &holder) {
 	duckdb::Value value;
-	if (duckdb_compat::TryGetContextSetting(context, "enable_external_access", value) && !value.IsNull() &&
-	    !value.GetValue<bool>()) {
+	return duckdb_compat::TryGetContextSetting(holder, "enable_external_access", value) && !value.IsNull() && !value.template GetValue<bool>();
+}
+} // namespace
+
+void RequireExternalAccess(duckdb::ClientContext &context, const std::string &who) {
+	if (NoExternalAccess(context)) {
 		throw duckdb::PermissionException("%s: enable_external_access is false in this session", who);
+	}
+}
+
+void RequireExternalAccess(duckdb::DatabaseInstance &db, const std::string &who) {
+	if (NoExternalAccess(db)) {
+		throw duckdb::PermissionException("%s: enable_external_access is false in this database", who);
 	}
 }
 
@@ -128,6 +141,10 @@ void LogAttempt(duckdb::Logger &logger, const Redactor *redactor, const Request 
 		                    .ToString());
 	} catch (...) { // NOLINT: a log must not fail a query
 	}
+}
+
+void LogAttempt(duckdb::DatabaseInstance &db, const Redactor *redactor, const Request &request, const Attempt &attempt) {
+	LogAttempt(duckdb::Logger::Get(db), redactor, request, attempt); // unlike a context's logger it lives as long as the database
 }
 
 } // namespace http
