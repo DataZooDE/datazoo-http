@@ -142,6 +142,35 @@ TEST_CASE("a short time-out on a reused connection is not taken for one that was
 	CHECK(w.site.sent.size() == 2);
 }
 
+TEST_CASE("a request that costs money is not lost more often than allowed", "[http][exchange][pool]") {
+	const auto lost = Fail(Failure::RECEIVE, Sent::MAYBE);
+	SECTION("on a reused connection") {
+		World w({Answer(200), lost, lost, Answer(200)});
+		w.policy.most_lost = 2;
+		w.Run();
+		CHECK(w.Run().attempt.failure == Failure::RECEIVE);
+		CHECK(w.site.sent.size() == 3); // it was sent again at once, and that was the repeat
+	}
+	SECTION("not once more") {
+		World w({Answer(200), lost, Answer(200)});
+		w.policy.most_lost = 1;
+		w.Run();
+		CHECK(w.Run().attempt.failure == Failure::RECEIVE);
+		CHECK(w.site.sent.size() == 2);
+	}
+	SECTION("other reasons do not count") {
+		World w({Fail(Failure::CONNECT, Sent::NO), Answer(429), lost, Answer(503), Fail(Failure::SEND, Sent::NO), Answer(200)});
+		w.policy.most_lost = 2;
+		CHECK(w.Run().attempt.response.status == 200);
+	}
+	SECTION("answers in between do not make up for it") {
+		World w({lost, Answer(429), lost, Answer(200)});
+		w.policy.most_lost = 2;
+		CHECK(w.Run().attempt.failure == Failure::RECEIVE);
+		CHECK(w.site.sent.size() == 3);
+	}
+}
+
 TEST_CASE("a connection that must not be reused is closed", "[http][exchange][pool]") {
 	auto last = Answer(200);
 	last.reusable = false;

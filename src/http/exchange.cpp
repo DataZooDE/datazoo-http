@@ -171,9 +171,14 @@ Exchange::Step Exchange::Finish(Attempt attempt) {
 	return step;
 }
 
+//! The request may have arrived, but its answer did not.
+static bool Lost(const Attempt &a) {
+	return (a.failure == Failure::SEND || a.failure == Failure::RECEIVE) && a.sent != Sent::NO;
+}
+
 bool Exchange::MayRepeat(const Attempt &a, Verdict verdict) const {
 	if (request.repeat == Repeat::NEVER || a.sink_touched || attempts > policy.max_retries ||
-	    (policy.give_up && policy.give_up(a, attempts))) {
+	    (Lost(a) && lost >= policy.most_lost) || (policy.give_up && policy.give_up(a, attempts))) {
 		return false;
 	}
 	switch (a.failure) {
@@ -287,6 +292,7 @@ Exchange::Step Exchange::Advance() {
 	}
 	attempts++;
 	Attempt a;
+	bool a_lost = false;
 	while (true) {
 		if (!lease.connection) {
 			lease.connection = parts.transport.Open(request.origin);
@@ -296,8 +302,10 @@ Exchange::Step Exchange::Advance() {
 		if (policy.observe) {
 			policy.observe(request, a);
 		}
+		a_lost = Lost(a);
+		lost += a_lost;
 		const bool dropped = (a.failure == Failure::SEND || a.failure == Failure::RECEIVE) && !a.timed_out && a.response.status == 0 && !a.sink_touched;
-		if (repeatable && reused && dropped && a.took < kClosedWhileIdle && !canceller.Stopped()) {
+		if (repeatable && reused && dropped && !(a_lost && lost >= policy.most_lost) && a.took < kClosedWhileIdle && !canceller.Stopped()) {
 			lease = ConnectionPool::Lease();
 			reused = false;
 			continue;

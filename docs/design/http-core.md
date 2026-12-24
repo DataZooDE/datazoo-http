@@ -79,6 +79,8 @@ sends 0 while it is still busy. `jitter` spreads the own delays, for many proces
 - `NOT_PROCESSED_ONLY` and `NEVER` requests take a fresh connection: on a reused one, "closed while idle" and "closed after
   it acted" look the same.
 - A repeatable request that fails at once on a reused connection is retried on a fresh one without counting as an attempt.
+- `Policy::most_lost` is for requests that cost money each time: how many may go out and get no answer. The retry on a fresh connection
+  counts, too.
 - Never one connection per thread: DuckDB 2.0's async pool may have 256 threads.
 - Closing never waits for the peer.
 - A body of 128 KiB or more whose length is announced is allocated by the caller's thread. glibc keeps freed memory for the thread
