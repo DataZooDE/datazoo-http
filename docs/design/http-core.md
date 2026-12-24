@@ -44,6 +44,7 @@ scripted transport and a fake clock: no sockets, no sleeping.
 - `SAFE`: reads. Repeated after a dropped connection, 429, 502, 503, 504.
 - `IDEMPOTENT`: writes with the same result if they are done twice, such as a PUT. Repeated and pooled like a read, because a wrong guess
   costs a repeat only. Once it is out, its answer is awaited: a stopped query should not leave a write whose end nobody knows.
+  `leave_when_stopped` is for requests whose answer nobody needs then, such as a question to a paid model.
 - `NOT_PROCESSED_ONLY` (default for every method except GET and HEAD): repeated only when the server cannot have acted: the
   connection failed before the request went out, or 429. 503 does not count: a gateway may send it after the write.
 - `NEVER`: authorization codes, refresh tokens, JWT ids. Always a fresh connection, returned to the caller on any failure.

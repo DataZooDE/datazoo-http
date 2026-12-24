@@ -278,7 +278,7 @@ Exchange::Step Exchange::Advance() {
 	auto lease = pooled ? parts.pool.Take(key, now) : ConnectionPool::Lease();
 	bool reused = lease.connection != nullptr;
 	Canceller sending = canceller;
-	if (request.repeat != Repeat::SAFE) {
+	if (request.repeat != Repeat::SAFE && !request.leave_when_stopped) {
 		sending.stopped = nullptr; // a write that may have arrived is worth its answer
 	}
 	HeaderList extra;

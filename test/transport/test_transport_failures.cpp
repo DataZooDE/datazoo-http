@@ -126,6 +126,36 @@ TEST_CASE("cancelling takes effect at once in every phase", "[http][transport][c
 	}
 }
 
+TEST_CASE("a write that may be left ends at once, and says that the server may have acted", "[http][transport][cancel]") {
+	Hanging h("headers");
+	h.request.method = "POST";
+	h.request.body = "{}";
+	h.request.repeat = Repeat::NOT_PROCESSED_ONLY;
+	h.request.leave_when_stopped = true;
+	HttplibTransport t(h.config);
+	ConnectionPool pool;
+	SharedGovernor governor;
+	const auto run = [&](const Canceller &canceller) {
+		return Exchange({t, pool, governor, Clock::System()}, h.request, canceller).Run();
+	};
+	SECTION("stopped") {
+		StopAfter stop(300);
+		auto o = run(stop.canceller);
+		CHECK(stop.Late() < kPromptly);
+		CHECK(o.attempt.failure == Failure::CANCELLED);
+		CHECK(o.attempt.sent == Sent::MAYBE);
+		CHECK(o.attempts == 1);
+	}
+	SECTION("deadline") {
+		const auto start = steady_clock::now();
+		auto o = run(Within(300));
+		CHECK(Since(start) < 300 + kPromptly);
+		CHECK(o.attempt.failure == Failure::DEADLINE);
+		CHECK(o.attempt.sent == Sent::MAYBE);
+		CHECK(o.attempts == 1);
+	}
+}
+
 TEST_CASE("a connection can be used again after a cancel", "[http][transport][cancel]") {
 	std::atomic<bool> slow {true};
 	Site s(Tls(), [&](Peer &p) {
