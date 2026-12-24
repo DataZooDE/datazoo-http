@@ -69,6 +69,36 @@ int NoPassword(char *, int, int, void *) {
 	return 0;
 }
 
+//! The whole certificate, signature included. Empty for none.
+std::string Der(X509 *certificate) {
+	unsigned char *data = nullptr;
+	const int size = certificate ? i2d_X509(certificate, &data) : 0;
+	std::string out(reinterpret_cast<char *>(data), size > 0 ? static_cast<size_t>(size) : 0);
+	OPENSSL_free(data);
+	return out;
+}
+
+//! The one certificate in the text. Throws std::invalid_argument.
+std::string PinnedDer(const std::string &pem) {
+	if (pem.empty()) {
+		throw std::invalid_argument("the pinned certificate is empty");
+	}
+	auto in = Reader(pem);
+	ERR_clear_error();
+	const auto next = [&] { return Certificate(PEM_read_bio_X509_AUX(in.get(), nullptr, NoPassword, nullptr)); };
+	const auto out = Der(next().get());
+	const bool several = !out.empty() && next();
+	const bool at_end = ERR_GET_REASON(ERR_peek_last_error()) == PEM_R_NO_START_LINE; // rather than half a certificate
+	ERR_clear_error();
+	if (several) {
+		throw std::invalid_argument("the pinned certificate must be a single one, and there are several");
+	}
+	if (out.empty() || !at_end) {
+		throw std::invalid_argument("the pinned certificate cannot be read (it must be PEM)");
+	}
+	return out;
+}
+
 std::string Lower(std::string s) {
 	for (auto &c : s) {
 		c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
@@ -320,6 +350,7 @@ struct HttplibTransport::Shared {
 	Certificate client_cert;
 	std::vector<Certificate> client_chain;
 	Key client_key;
+	std::string pinned; // the certificate as DER; empty: none
 	std::unique_ptr<Resolver> resolver; // only for a lookup of the configuration's
 	std::string identity, identity_with_proxy;
 
@@ -369,6 +400,9 @@ HttplibTransport::Shared::Shared(TransportConfig config_p) : config(std::move(co
 			throw std::invalid_argument("the client key does not belong to the client certificate");
 		}
 	}
+	if (config.pinned_cert_pem) {
+		pinned = PinnedDer(*config.pinned_cert_pem);
+	}
 	if (config.lookup) {
 		resolver.reset(new Resolver(config.lookup));
 	}
@@ -389,7 +423,7 @@ HttplibTransport::Shared::Shared(TransportConfig config_p) : config(std::move(co
 		}
 		return out;
 	};
-	std::vector<std::string> parts {config.ca_pem, config.client_cert_pem, config.client_key_pem, config.verify_server ? "1" : "0"};
+	std::vector<std::string> parts {config.ca_pem, config.client_cert_pem, config.client_key_pem, config.verify_server ? "1" : "0", pinned};
 	identity = hash(parts);
 	parts.insert(parts.end(), {config.proxy_host, std::to_string(config.proxy_port), config.proxy_user, config.proxy_password});
 	identity_with_proxy = hash(parts);
@@ -469,17 +503,30 @@ std::shared_ptr<Client> HttplibTransport::Shared::MakeClient(const Origin &origi
 				throw std::runtime_error("OpenSSL refuses the client certificate");
 			}
 		}
-		tls->enable_server_certificate_verification(config.verify_server);
-		tls->enable_server_hostname_verification(config.verify_server);
-		auto store = config.verify_server ? Trusted() : nullptr;
+		const bool verify = config.verify_server || !pinned.empty();
+		tls->enable_server_certificate_verification(verify);
+		tls->enable_server_hostname_verification(verify);
+		// for a pinned certificate one that trusts nobody: then httplib refuses all that the verifier below has not accepted
+		auto store = !pinned.empty() ? X509_STORE_new() : verify ? Trusted() : nullptr;
 		if (store) {
-			X509_STORE_up_ref(store); // httplib takes one reference
+			if (pinned.empty()) {
+				X509_STORE_up_ref(store); // httplib takes one reference
+			}
 			tls->set_ca_cert_store(store);
 		}
 		auto c = client.get();
-		tls->set_session_verifier([c](lib::tls::session_t session) { // only looks on; httplib decides
+		// Called after every handshake. Without a pinned certificate it only looks on, and httplib decides.
+		tls->set_session_verifier([c, pinned = pinned](lib::tls::session_t session) {
 			c->session = static_cast<SSL *>(session);
 			BIO_set_callback_ex(SSL_get_wbio(c->session), Client::Written);
+			if (!pinned.empty()) {
+				// The dates do not count, so an expired one is accepted. They say how long an authority vouches for the certificate, and
+				// here none is asked: whoever pinned it knows the peer, and ends that by pinning another one. Refusing it would cut off a
+				// peer that is known, and keep out nobody.
+				const bool same = Der(Certificate(SSL_get_peer_certificate(c->session)).get()) == pinned;
+				c->distrust = same ? "" : "it is not the pinned one";
+				return same ? lib::SSLVerifierResponse::CertificateAccepted : lib::SSLVerifierResponse::CertificateRejected;
+			}
 			const auto result = SSL_get_verify_result(c->session);
 			c->distrust = result == X509_V_OK ? "" : X509_verify_cert_error_string(result);
 			return lib::SSLVerifierResponse::NoDecisionMade;
@@ -1003,6 +1050,11 @@ private:
 			return Over(stopped);
 		}
 		auto &config = shared->config;
+		if (!shared->pinned.empty() && !origin.Secure()) {
+			auto a = Failed(Failure::TLS, origin.host + " has no certificate over http, and one is pinned");
+			a.distrusted = true;
+			return a;
+		}
 		auto work = std::make_shared<Work>();
 		// also for a used connection: it may turn out to be closed. Costs nothing then, unless it is.
 		if (!client || !client->http->is_socket_open() || client->Unasked()) {
