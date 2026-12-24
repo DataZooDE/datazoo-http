@@ -402,6 +402,52 @@ TEST_CASE("the log knows the length of a body, wherever it comes from", "[log]")
 	      "NULL\n5\n7000000\n");
 }
 
+TEST_CASE("a thread without a query: the external access check of the database", "[access][host]") {
+	Db db;
+	auto refused = [&] {
+		return std::async(std::launch::async, [&]() -> std::string {
+			try {
+				RequireExternalAccess(*db.db.instance, "Site cannot be reached");
+				return "";
+			} catch (const duckdb::PermissionException &e) {
+				return duckdb::ErrorData(e).Message();
+			}
+		}).get();
+	};
+	CHECK(refused().empty());
+	db.Do("SET enable_external_access=false");
+	CHECK(refused() == "Permission Error: Site cannot be reached: enable_external_access is false in this database");
+}
+
+TEST_CASE("a thread without a query logs the same entry as a query", "[log][host]") {
+	Db db;
+	auto request = Request::Make("POST", ParseUrl("https://files.test/a/tOkEn?key=sEcReT&flag"));
+	request.body = "bOdY";
+	request.headers = {{"Authorization", "hEaDeR"}};
+	Attempt attempt;
+	attempt.took = milliseconds(12);
+	attempt.response.status = 503;
+	attempt.error = "refused tOkEn";
+	Redactor redactor;
+	redactor.Add("tOkEn");
+	auto host = [&] {
+		std::async(std::launch::async, [&] { LogAttempt(*db.db.instance, &redactor, request, attempt); }).get();
+	};
+	host(); // logging is off
+	db.Do("CALL enable_logging('HTTP')");
+	host();
+	LogAttempt(duckdb::Logger::Get(*db.con.context), &redactor, request, attempt);
+	const std::string both = "FROM duckdb_logs_parsed('HTTP')";
+	CHECK(db.Number("SELECT count(*) " + both) == 2);
+	CHECK(db.Rows("SELECT DISTINCT request.type, request.url, request.headers, request.duration_ms, request.request_body_length, "
+	              "response.status, response.reason, response.headers " + both) ==
+	      "POST,https://files.test/a/***?key=redacted&redacted,{},12,4,ServiceUnavailable_503,refused ***,{}\n");
+	for (auto secret : {"tOkEn", "sEcReT", "flag", "bOdY", "hEaDeR"}) {
+		CHECK(db.Number("SELECT count(*) FROM duckdb_logs WHERE contains(message, '" + std::string(secret) + "')") == 0);
+	}
+	CHECK(db.Rows("SELECT scope, count(*) FROM duckdb_logs WHERE type = 'HTTP' GROUP BY ALL ORDER BY ALL") == "CONNECTION,1\nDATABASE,1\n");
+}
+
 TEST_CASE("ranges handed out by a listing come in the order of the listing", "[scan][listing]") {
 	std::string expected;
 	for (int range = 0; range < 21; range++) {

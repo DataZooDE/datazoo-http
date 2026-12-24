@@ -146,6 +146,9 @@ sessions. Signed URLs are sent byte for byte.
   statement: reading it from another connection crashed DuckDB. DuckDB marks such files with `FILE_FLAGS_MULTI_CLIENT_ACCESS`.
 - `RequireExternalAccess` before any request; credential files are read through DuckDB's file system.
 - Requests appear in DuckDB's HTTP log with redacted URLs and without header values.
+- `RequireExternalAccess` and `LogAttempt` also take a `DatabaseInstance`, for threads of a host program that have no query: the same rule and
+  the same entry, which has the context id of the database. Such a thread must not create or keep a `ClientContext`; its requests end by their
+  deadline. The host stops its threads before the database closes.
 - `PagedScan`: products implement `PageSource` and get cancellation, read-ahead, memory bounds and both DuckDB lines.
 
       struct PageSource {                       // one per range; used by one thread at a time
