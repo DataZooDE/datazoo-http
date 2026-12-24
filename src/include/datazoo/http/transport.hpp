@@ -41,6 +41,8 @@ struct Attempt {
 	Sent sent = Sent::NO;
 	std::string error;          // for the user; empty without a failure
 	bool distrusted = false;    // with Failure::TLS: the site's certificate was refused, which a repeat does not change
+	//! Why a RESOLVE, CONNECT, TLS, SEND or RECEIVE ended: true if the time allowed for that step ran out, false if the other side ended it.
+	bool timed_out = false;
 	bool sink_touched = false;  // bytes went to Request::sink
 	bool opened = false;        // a connection was opened for it, or tried to be
 	bool reusable = false;      // the connection may take another request

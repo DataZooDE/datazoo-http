@@ -47,6 +47,16 @@ enum class Repeat {
 	NEVER               // authorization codes, refresh tokens, JWT ids
 };
 
+struct Response {
+	int status = 0;
+	HeaderList headers; // names in lower case, in the order they came
+	std::string body;
+	std::vector<std::string> names; // of the headers, as the site spelled them
+
+	//! All values of a header, joined with ", ". Empty if there is none.
+	std::string Header(const std::string &name) const;
+};
+
 struct Request {
 	std::string method = "GET";
 	Origin origin;
@@ -61,11 +71,17 @@ struct Request {
 	//! For Repeat::NEVER: a kept connection will do. If the site had closed it, that is a failure for the caller like any other; it
 	//! must be able to find out what arrived.
 	bool pooled = false;
+	//! Once a request that is not SAFE is out, its answer is waited for, also by a stopped query. True: it is not, for a request
+	//! whose answer nobody needs then, such as a question to a paid model. Sent then says whether the server may have acted.
+	bool leave_when_stopped = false;
 	bool brief = false;                       // metadata, tokens: see Governor::TryAcquire
 
 	//! Instead of `body`: reads up to `size` bytes at `offset`. By offset, so that a repeated request can start again.
 	std::function<size_t(uint64_t offset, char *data, size_t size)> body_source;
 	uint64_t body_source_bytes = 0;
+	//! With `sink`: status and headers of a 2xx answer, before its first byte and also if none follows. Once for each attempt. False
+	//! stops the request, as with `sink`. For a caller that has to know what comes: a range (206) or the whole (200).
+	std::function<bool(const Response &head)> on_head;
 	//! Instead of Response::body, for a 2xx answer. False stops the request.
 	std::function<bool(const char *data, size_t size)> sink;
 
@@ -78,16 +94,6 @@ struct Request {
 void ValidateRequest(const Request &request);
 //! No control characters but tabs: nothing that could end the header and begin another.
 bool IsHeaderValue(const std::string &value);
-
-struct Response {
-	int status = 0;
-	HeaderList headers; // names in lower case, in the order they came
-	std::string body;
-	std::vector<std::string> names; // of the headers, as the site spelled them
-
-	//! All values of a header, joined with ", ". Empty if there is none.
-	std::string Header(const std::string &name) const;
-};
 
 } // namespace http
 } // namespace datazoo

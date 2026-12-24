@@ -29,8 +29,8 @@ void Governor::RemoveScan(uint32_t max_streams) {
 }
 
 uint32_t Governor::Limit() const {
-	const uint32_t ceiling = scans.empty() ? 1 : *scans.rbegin();
-	return window == 0 ? ceiling : std::min(window, ceiling);
+	const uint32_t most = scans.empty() ? 1 : ceiling == Ceiling::SMALLEST ? *scans.begin() : *scans.rbegin();
+	return window == 0 ? most : std::min(window, most);
 }
 
 bool Governor::TryAcquire(int64_t now, Permit &permit, int64_t &wait_ms, bool brief) {
@@ -135,7 +135,7 @@ SharedGovernor &Governors::Of(const Origin &origin, const std::string &login) {
 	std::lock_guard<std::mutex> guard(lock);
 	auto &governor = governors[{origin.Base(), login}];
 	if (!governor) {
-		governor.reset(new SharedGovernor());
+		governor.reset(new SharedGovernor(ceiling));
 		if (streams) {
 			governor->governor.AddScan(streams);
 		}

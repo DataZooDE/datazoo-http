@@ -132,6 +132,45 @@ TEST_CASE("a time-out on a reused connection does count", "[http][exchange][pool
 	CHECK(w.Run().attempt.failure == Failure::RECEIVE);
 }
 
+TEST_CASE("a short time-out on a reused connection is not taken for one that was closed while idle", "[http][exchange][pool]") {
+	auto late = Fail(Failure::RECEIVE, Sent::MAYBE, 200);
+	late.timed_out = true;
+	World w({Answer(200), late, Answer(200)});
+	w.policy.max_retries = 0;
+	w.Run();
+	CHECK(w.Run().attempt.failure == Failure::RECEIVE);
+	CHECK(w.site.sent.size() == 2);
+}
+
+TEST_CASE("a request that costs money is not lost more often than allowed", "[http][exchange][pool]") {
+	const auto lost = Fail(Failure::RECEIVE, Sent::MAYBE);
+	SECTION("on a reused connection") {
+		World w({Answer(200), lost, lost, Answer(200)});
+		w.policy.most_lost = 2;
+		w.Run();
+		CHECK(w.Run().attempt.failure == Failure::RECEIVE);
+		CHECK(w.site.sent.size() == 3); // it was sent again at once, and that was the repeat
+	}
+	SECTION("not once more") {
+		World w({Answer(200), lost, Answer(200)});
+		w.policy.most_lost = 1;
+		w.Run();
+		CHECK(w.Run().attempt.failure == Failure::RECEIVE);
+		CHECK(w.site.sent.size() == 2);
+	}
+	SECTION("other reasons do not count") {
+		World w({Fail(Failure::CONNECT, Sent::NO), Answer(429), lost, Answer(503), Fail(Failure::SEND, Sent::NO), Answer(200)});
+		w.policy.most_lost = 2;
+		CHECK(w.Run().attempt.response.status == 200);
+	}
+	SECTION("answers in between do not make up for it") {
+		World w({lost, Answer(429), lost, Answer(200)});
+		w.policy.most_lost = 2;
+		CHECK(w.Run().attempt.failure == Failure::RECEIVE);
+		CHECK(w.site.sent.size() == 3);
+	}
+}
+
 TEST_CASE("a connection that must not be reused is closed", "[http][exchange][pool]") {
 	auto last = Answer(200);
 	last.reusable = false;
@@ -255,6 +294,20 @@ TEST_CASE("a user can stop a read in any wait, a write only before it goes out",
 	write.Run();
 	CHECK_FALSE(write.site.sent[0].cancellable); // a write that may have arrived is worth its answer
 	CHECK(write.site.sent[1].cancellable);
+}
+
+TEST_CASE("a request can be left when the user stops it, and is not sent twice for that", "[http][exchange][cancel]") {
+	for (auto repeat : {Repeat::NOT_PROCESSED_ONLY, Repeat::NEVER, Repeat::IDEMPOTENT}) {
+		World w({Fail(Failure::CANCELLED, Sent::MAYBE), Answer(200)});
+		w.canceller.stopped = [] { return false; };
+		auto r = With(repeat);
+		r.leave_when_stopped = true;
+		auto o = w.Run(r);
+		CHECK(w.site.sent[0].cancellable);
+		CHECK(o.attempts == 1);
+		CHECK(o.attempt.failure == Failure::CANCELLED);
+		CHECK(o.attempt.sent == Sent::MAYBE); // the server may have acted
+	}
 }
 
 TEST_CASE("a deadline ends the waiting, not only the sending", "[http][exchange][cancel]") {

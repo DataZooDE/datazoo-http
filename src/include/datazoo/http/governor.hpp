@@ -14,9 +14,17 @@
 namespace datazoo {
 namespace http {
 
+//! What the numbers of several active scans mean together.
+enum class Ceiling {
+	LARGEST, // what each scan could use; the site's own limits do the rest
+	SMALLEST // what each scan allows: a user who says "one at a time" gets that, whoever else is active
+};
+
 class Governor {
 public:
-	//! A scan announces how many streams it may use; the largest active one is the ceiling.
+	explicit Governor(Ceiling ceiling = Ceiling::LARGEST) : ceiling(ceiling) {
+	}
+	//! A scan announces how many streams it may use; the largest active one is the ceiling, or the smallest (see Ceiling).
 	void AddScan(uint32_t max_streams);
 	void RemoveScan(uint32_t max_streams);
 
@@ -44,6 +52,7 @@ public:
 	}
 
 private:
+	Ceiling ceiling;
 	std::multiset<uint32_t> scans;
 	uint32_t window = 0;
 	uint32_t in_flight = 0;
@@ -69,6 +78,8 @@ private:
 
 //! Shared by all requests of one login to one site; see Governors.
 struct SharedGovernor {
+	explicit SharedGovernor(Ceiling ceiling = Ceiling::LARGEST) : governor(ceiling) {
+	}
 	std::mutex lock;
 	Governor governor;
 };
@@ -77,7 +88,7 @@ struct SharedGovernor {
 class Governors {
 public:
 	//! `streams`: announced for every governor (Governor::AddScan); 0: each scan announces its own.
-	explicit Governors(uint32_t streams = 0) : streams(streams) {
+	explicit Governors(uint32_t streams = 0, Ceiling ceiling = Ceiling::LARGEST) : streams(streams), ceiling(ceiling) {
 	}
 	//! `login`: Authenticator::Identity of whom the request is for. That includes the requests for its tokens; empty is for requests that
 	//! are for nobody in particular. The governor stays: a pause outlives the query that ran into it.
@@ -85,6 +96,7 @@ public:
 
 private:
 	const uint32_t streams;
+	const Ceiling ceiling;
 	std::mutex lock;
 	std::map<std::pair<std::string, std::string>, std::unique_ptr<SharedGovernor>> governors;
 };

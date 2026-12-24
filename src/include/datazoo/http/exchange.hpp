@@ -4,6 +4,8 @@
 #include "datazoo/http/pool.hpp"
 #include "datazoo/http/transport.hpp"
 
+#include <limits>
+
 namespace datazoo {
 namespace http {
 
@@ -49,6 +51,10 @@ struct Policy {
 	bool retry_after_only_lengthens = false;
 	//! Spreads the own delays: 0.25 is up to a quarter more or less. Never a time that the site named.
 	double jitter = 0;
+	//! For requests that cost money each time: how many attempts may end without an answer although the request may have arrived. The
+	//! one that a connection closed while idle gets again counts, too. 2: at most one repeat after a lost answer, however many
+	//! `max_retries` allows for other reasons.
+	int most_lost = std::numeric_limits<int>::max();
 	//! Judges every answer; empty: JudgeByStatus. A request without an answer is not judged, as Request::repeat says what to do.
 	std::function<Judgement(const Attempt &answered)> judge;
 	//! Asked before a repeat: true hands the attempt to the caller instead (a page that is too heavy will not get lighter).
@@ -125,6 +131,7 @@ private:
 	TimePoint waits_since = TimePoint::max(); // for a permit
 	int attempts = 0;
 	int failed_handshakes = 0;
+	int lost = 0; // attempts, see Policy::most_lost
 	Governor::Permit last_permit;
 	bool finished = false;
 	TimePoint not_before = TimePoint::min();

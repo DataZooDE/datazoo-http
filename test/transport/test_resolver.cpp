@@ -85,6 +85,7 @@ TEST_CASE("a lookup that hangs can be left", "[http][resolver]") {
 	SECTION("connect time-out") {
 		auto a = r.Resolve("slow", {}, In(100));
 		CHECK(a.failure == Failure::RESOLVE);
+		CHECK(a.timed_out);
 		CHECK(a.error == "cannot find the host slow: no answer in time");
 	}
 	gate->Open();

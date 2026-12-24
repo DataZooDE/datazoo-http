@@ -44,6 +44,7 @@ scripted transport and a fake clock: no sockets, no sleeping.
 - `SAFE`: reads. Repeated after a dropped connection, 429, 502, 503, 504.
 - `IDEMPOTENT`: writes with the same result if they are done twice, such as a PUT. Repeated and pooled like a read, because a wrong guess
   costs a repeat only. Once it is out, its answer is awaited: a stopped query should not leave a write whose end nobody knows.
+  `leave_when_stopped` is for requests whose answer nobody needs then, such as a question to a paid model.
 - `NOT_PROCESSED_ONLY` (default for every method except GET and HEAD): repeated only when the server cannot have acted: the
   connection failed before the request went out, or 429. 503 does not count: a gateway may send it after the write.
 - `NEVER`: authorization codes, refresh tokens, JWT ids. Always a fresh connection, returned to the caller on any failure.
@@ -78,6 +79,8 @@ sends 0 while it is still busy. `jitter` spreads the own delays, for many proces
 - `NOT_PROCESSED_ONLY` and `NEVER` requests take a fresh connection: on a reused one, "closed while idle" and "closed after
   it acted" look the same.
 - A repeatable request that fails at once on a reused connection is retried on a fresh one without counting as an attempt.
+- `Policy::most_lost` is for requests that cost money each time: how many may go out and get no answer. The retry on a fresh connection
+  counts, too.
 - Never one connection per thread: DuckDB 2.0's async pool may have 256 threads.
 - Closing never waits for the peer.
 - A body of 128 KiB or more whose length is announced is allocated by the caller's thread. glibc keeps freed memory for the thread
@@ -129,7 +132,8 @@ sessions. Signed URLs are sent byte for byte.
 
 - Every request has a maximum body size, checked while receiving and again after decompression (a small gzip body can expand
   a thousandfold).
-- Bodies can go to a sink or come from a source, so files are not held in memory.
+- Bodies can go to a sink or come from a source, so files are not held in memory. `on_head` tells a sink first what is coming: a download
+  that goes on where it stopped has to know whether it gets the rest (206) or the whole file (200).
 - Header names, values and targets with CR, LF, NUL or other control characters are refused before anything is sent.
 - TLS 1.2 or newer, verification on. Turning it off needs an explicitly named setting of the product.
 
