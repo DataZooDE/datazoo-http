@@ -53,6 +53,7 @@ private:
 	uint32_t peak = 0, previous_peak = 0; // requests in flight, in this and the last span of time
 	int64_t span_start = 0;
 	uint32_t throttles = 0; // in a row, for the backoff without Retry-After
+	int64_t released_at = INT64_MIN; // the last request ended
 	uint64_t epoch = 0;     // raised by every cut
 	bool throttled = false; // the window comes from a 429 or 503, not from slow answers
 	int64_t changed_at = 0; // the window, for its recovery by time; not before a pause is over

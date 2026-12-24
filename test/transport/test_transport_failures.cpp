@@ -298,11 +298,11 @@ TEST_CASE("how far a failed request got", "[http][transport]") {
 		CHECK(a.failure == Failure::SEND);
 		CHECK(a.sent == Sent::MAYBE);
 	}
-	SECTION("answered during an upload") {
+	SECTION("answered during an upload, but not to the end") {
 		Site s(Options(), [](Peer &p) {
 			Asked asked;
 			p.Next(asked, false);
-			p.Answer(413, "", "too much");
+			p.Write("HTTP/1.1 413 Text\r\nContent-Length: 100\r\n\r\ntoo m");
 			std::this_thread::sleep_for(milliseconds(100));
 		});
 		auto r = Request::Make("POST", ParseUrl(s.Url()));
@@ -310,14 +310,14 @@ TEST_CASE("how far a failed request got", "[http][transport]") {
 		auto a = Once(Config(), r);
 		CHECK(a.failure == Failure::SEND);
 #ifdef _WIN32
-		if (a.sent == Sent::MAYBE) { // Windows drops an answer that nobody has read when the site resets the connection
-			CHECK(a.response.status == 0);
+		if (a.error.find("413") == std::string::npos) { // Windows drops an answer that nobody has read when the site resets the connection
 			return;
 		}
 #endif
-		CHECK(a.sent == Sent::YES);
-		CHECK(a.response.status == 413);
-		CHECK(a.error == "localhost answered with status 413 before it had the whole request");
+		CHECK(a.sent == Sent::MAYBE);
+		CHECK(a.response.status == 0);
+		CHECK(a.response.body.empty());
+		CHECK(a.error == "localhost answered with status 413 before it had the whole request, and the answer ends in the middle");
 	}
 	SECTION("not HTTP") {
 		Site s(Options(), [](Peer &p) {
@@ -329,6 +329,70 @@ TEST_CASE("how far a failed request got", "[http][transport]") {
 		CHECK(a.failure == Failure::RECEIVE);
 		CHECK(a.sent == Sent::MAYBE);
 	}
+}
+
+TEST_CASE("an answer to an upload that the site did not want to the end", "[http][transport]") {
+	const bool tls = GENERATE(false, true);
+	const bool chunked = GENERATE(false, true);
+	const int wait = GENERATE(0, 300);
+	INFO((tls ? "TLS" : "plain") << (chunked ? ", chunked" : "") << ", closed after " << wait << " ms");
+	Site s(tls ? Tls() : Options(), [&](Peer &p) {
+		Asked asked;
+		p.Next(asked, false);
+		if (chunked) {
+			p.Write("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 413 Text\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ntoo \r\n4\r\nmuch\r\n0\r\n\r\n");
+		} else {
+			p.Answer(413, "X-Limit: 5\r\n", "too much");
+		}
+		std::this_thread::sleep_for(milliseconds(wait));
+	});
+	auto r = Request::Make("POST", ParseUrl(s.Url()));
+	r.body.assign(50000000, 'x');
+	auto a = Once(Config(), r);
+#ifdef _WIN32
+	if (a.sent == Sent::MAYBE) { // Windows drops an answer that nobody has read when the site resets the connection
+		return;
+	}
+#endif
+	INFO(a.error);
+	CHECK(a.Answered());
+	CHECK(a.sent == Sent::YES);
+	CHECK(a.response.status == 413);
+	CHECK(a.response.body == "too much");
+	CHECK(a.response.Header("x-limit") == (chunked ? "" : "5"));
+	CHECK(!a.reusable);
+	CHECK(a.took < milliseconds(1500));
+	CHECK(s.requests == 1);
+}
+
+TEST_CASE("an answer that does not refuse the upload does not end it", "[http][transport]") {
+	const bool tls = GENERATE(false, true);
+	const std::string early = GENERATE("HTTP/1.1 100 Continue\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n");
+	INFO((tls ? "TLS " : "plain ") << early);
+	size_t got = 0;
+	{
+		Site s(tls ? Tls() : Options(), [&](Peer &p) {
+			Asked asked;
+			p.Next(asked, false);
+			got = p.buffer.size();
+			p.Write(early);
+			while (got < 20000000) {
+				const auto more = p.Read();
+				if (more.empty()) {
+					return;
+				}
+				got += more.size();
+			}
+			p.Write(early.find("200") == std::string::npos ? "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone" : "done");
+		});
+		auto r = Request::Make("POST", ParseUrl(s.Url()));
+		r.body.assign(20000000, 'x');
+		auto a = Once(Config(), r);
+		INFO(a.error);
+		CHECK(a.response.status == 200);
+		CHECK(a.response.body == "done");
+	}
+	CHECK(got == 20000000);
 }
 
 TEST_CASE("the next address is tried when one does not connect", "[http][transport]") {

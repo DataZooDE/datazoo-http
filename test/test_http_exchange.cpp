@@ -243,6 +243,12 @@ TEST_CASE("a user can stop a read in any wait, a write only before it goes out",
 	CHECK(o.attempt.sent == Sent::NO);
 	CHECK(before.site.sent.empty());
 
+	World refused({Answer(429), Answer(200)});
+	refused.canceller.stopped = [&] { return !refused.site.sent.empty(); };
+	o = refused.Run(With(Repeat::NOT_PROCESSED_ONLY));
+	CHECK(o.attempt.failure == Failure::CANCELLED);
+	CHECK(o.attempt.sent == Sent::NO); // the site has said that it did nothing
+
 	World write({Answer(200)});
 	write.canceller.stopped = [] { return false; };
 	write.Run(With(Repeat::NOT_PROCESSED_ONLY));
@@ -267,6 +273,45 @@ TEST_CASE("a deadline ends the waiting, not only the sending", "[http][exchange]
 	auto late = paused.Run();
 	CHECK(late.attempt.failure == Failure::DEADLINE);
 	CHECK(late.attempt.sent == Sent::NO);
+}
+
+TEST_CASE("a request waits for a pause no longer than its caller allows", "[http][exchange][governor]") {
+	World w({Answer(429, {{"retry-after", "5"}}), Answer(200)});
+	w.policy.longest_wait = milliseconds(1000);
+	auto own = w.Run();
+	CHECK(own.attempt.response.status == 429);
+	auto other = w.Run(); // the pause that the first one ran into
+	CHECK(other.attempt.failure == Failure::DEADLINE);
+	CHECK(other.attempt.sent == Sent::NO);
+	CHECK(other.attempt.error == "api.example.com asked for a pause of 5 s, which is longer than the 1 s allowed");
+	CHECK(w.clock.slept.empty());
+	w.policy.longest_wait = milliseconds(5000);
+	CHECK(w.Run().attempt.response.status == 200);
+
+	World full({Answer(200)}); // all permits are out
+	Governor::Permit p;
+	int64_t wait;
+	REQUIRE(full.governor.governor.TryAcquire(0, p, wait));
+	full.policy.longest_wait = milliseconds(1000);
+	auto late = full.Run();
+	CHECK(late.attempt.failure == Failure::DEADLINE);
+	CHECK(late.attempt.error == "it was not this request's turn within 1 s: too many others to api.example.com");
+	CHECK(full.clock.Slept() <= 1000);
+	CHECK(full.clock.Slept() >= 900);
+}
+
+TEST_CASE("a request at once waits for no pause and changes none", "[http][exchange][governor]") {
+	World w({Answer(429, {{"retry-after", "30"}}), Answer(204), Answer(429, {{"retry-after", "60"}}), Answer(200)});
+	w.policy.max_retries = 0;
+	w.Run();
+	w.policy.at_once = true;
+	CHECK(w.Run(With(Repeat::NOT_PROCESSED_ONLY)).attempt.response.status == 204);
+	CHECK(w.Run(With(Repeat::NOT_PROCESSED_ONLY)).attempt.response.status == 429);
+	CHECK(w.clock.slept.empty());
+	CHECK(w.governor.governor.InFlight() == 0);
+	w.policy.at_once = false;
+	CHECK(w.Run().attempt.response.status == 200);
+	CHECK(w.clock.Slept() <= 30000);
 }
 
 TEST_CASE("Advance never sleeps and does one attempt at a time", "[http][exchange]") {

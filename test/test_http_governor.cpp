@@ -485,6 +485,41 @@ TEST_CASE("a throttled scan gets its streams back by time as well, one a minute"
 	CHECK(Fill(g, 121000).size() == 1);
 }
 
+TEST_CASE("a pause does not remember the queries of long ago", "[governor]") {
+	Governor g;
+	Governor::Permit p;
+	int64_t now = 0, wait = 0;
+	const auto refused = [&] { // asks at `now`; the pause that follows
+		REQUIRE(g.TryAcquire(now, p, wait));
+		g.Release(p, Outcome::THROTTLED, now);
+		REQUIRE_FALSE(g.TryAcquire(now, p, wait));
+		return wait;
+	};
+	std::vector<int64_t> pauses;
+	for (int i = 0; i < 5; i++) {
+		pauses.push_back(refused());
+		now += pauses.back();
+	}
+	CHECK(pauses == std::vector<int64_t> {500, 1000, 2000, 4000, 8000});
+	now += 9999; // somebody still tries
+	CHECK(refused() == 16000);
+	now += 16000 + 10000;
+	CHECK(refused() == 500);
+
+	SECTION("but not while a request is on its way") {
+		now += 500;
+		CHECK(refused() == 1000);
+		now += 1000;
+		Governor::Permit slow;
+		g.AddScan(4);
+		REQUIRE(g.TryAcquire(now, slow, wait));
+		now += 15000;
+		g.Release(slow, Outcome::THROTTLED, now);
+		REQUIRE_FALSE(g.TryAcquire(now, p, wait));
+		CHECK(wait == 2000);
+	}
+}
+
 TEST_CASE("each login on a site has a governor of its own", "[governor]") {
 	Governors governors(8);
 	const auto site = ParseUrl("https://site.example/a").origin;

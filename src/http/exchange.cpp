@@ -32,17 +32,24 @@ int64_t Millis(TimePoint t) {
 	return std::chrono::duration_cast<milliseconds>(t.time_since_epoch()).count();
 }
 
-Attempt NotSent(Failure failure, const char *error) {
+Attempt NotSent(Failure failure, std::string error) {
 	Attempt a;
 	a.failure = failure;
-	a.error = error;
+	a.error = std::move(error);
 	return a;
+}
+
+//! "5 s", "1.5 s"
+std::string Seconds(milliseconds time) {
+	const auto tenths = (time.count() + 50) / 100;
+	return std::to_string(tenths / 10) + (tenths % 10 ? "." + std::to_string(tenths % 10) : "") + " s";
 }
 
 //! Gives the permit back, at the latest when the attempt ends with an exception.
 class Held {
 public:
-	Held(SharedGovernor &shared_p, Governor::Permit permit_p, Clock &clock_p) : shared(shared_p), permit(permit_p), clock(clock_p) {
+	Held(SharedGovernor &shared_p, Governor::Permit permit_p, Clock &clock_p, bool held_p)
+	    : shared(shared_p), permit(permit_p), clock(clock_p), held(held_p) {
 	}
 	~Held() {
 		Release(Governor::Outcome::OTHER, -1);
@@ -60,7 +67,7 @@ private:
 	SharedGovernor &shared;
 	Governor::Permit permit;
 	Clock &clock;
-	bool held = true;
+	bool held;
 };
 
 //! Days since 1970 of a date in the Gregorian calendar.
@@ -222,7 +229,7 @@ Exchange::Step Exchange::Advance() {
 	if (canceller.Stopped()) {
 		// what happened to a request that went out before stays known
 		auto stopped = NotSent(Failure::CANCELLED, "cancelled");
-		stopped.sent = last.sent;
+		stopped.sent = refused ? Sent::NO : last.sent;
 		return Finish(std::move(stopped));
 	}
 	const auto now = parts.clock.Now();
@@ -239,8 +246,8 @@ Exchange::Step Exchange::Advance() {
 	}
 	Governor::Permit permit;
 	int64_t wait_ms = 0;
-	bool allowed;
-	{
+	bool allowed = policy.at_once;
+	if (!allowed) {
 		std::lock_guard<std::mutex> guard(parts.governor.lock);
 		allowed = parts.governor.governor.TryAcquire(Millis(now), permit, wait_ms, request.brief);
 	}
@@ -248,9 +255,19 @@ Exchange::Step Exchange::Advance() {
 		if (now + milliseconds(wait_ms) > canceller.deadline) {
 			return Finish(attempts ? std::move(last) : NotSent(Failure::DEADLINE, "the site asked for a pause that is longer than the time left"));
 		}
+		waits_since = std::min(waits_since, now);
+		const auto turn = std::chrono::duration_cast<milliseconds>(now - waits_since);
+		if (policy.longest_wait < milliseconds::max() && turn + milliseconds(wait_ms) > policy.longest_wait) {
+			const auto most = Seconds(policy.longest_wait) + (turn.count() == 0 ? " allowed" : "");
+			return Finish(attempts ? std::move(last)
+			                       : NotSent(Failure::DEADLINE, turn.count() == 0
+			                                     ? request.origin.host + " asked for a pause of " + Seconds(milliseconds(wait_ms)) + ", which is longer than the " + most
+			                                     : "it was not this request's turn within " + most + ": too many others to " + request.origin.host));
+		}
 		return WaitFor(milliseconds(wait_ms));
 	}
-	Held held(parts.governor, permit, parts.clock);
+	waits_since = TimePoint::max();
+	Held held(parts.governor, permit, parts.clock, !policy.at_once);
 	last_permit = permit;
 
 	// What must not be done twice gets a connection of its own: on a used one, "closed while idle" and "closed after it acted" look
@@ -289,6 +306,7 @@ Exchange::Step Exchange::Advance() {
 	}
 	failed_handshakes += a.failure == Failure::TLS;
 	const auto judged = a.Answered() ? policy.Judge(a) : Judgement();
+	refused = judged.verdict == Verdict::REFUSED || (a.Answered() && a.response.status == 401);
 	const auto own = OwnDelay();
 	const auto asked = a.Answered() ? Asked(a, own) : milliseconds(-1);
 	const bool fine = a.Answered() && a.response.status < 500 && judged.verdict == Verdict::FINAL;
@@ -317,7 +335,7 @@ Exchange::Step Exchange::Advance() {
 		return Finish(std::move(a));
 	}
 	const auto pause = asked.count() < 0 ? own : asked;
-	if (parts.clock.Now() + pause > canceller.deadline) {
+	if (parts.clock.Now() + pause > canceller.deadline || pause > policy.longest_wait) {
 		return Finish(std::move(a));
 	}
 	last = std::move(a);
