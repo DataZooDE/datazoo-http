@@ -508,6 +508,79 @@ TEST_CASE("a sink takes the body of a success, not of an error", "[http][transpo
 	CHECK(a.response.body == big);
 }
 
+TEST_CASE("a sink learns first what is coming", "[http][transport]") {
+	std::string answer;
+	Site s(Tls(), [&](Peer &p) {
+		Asked asked;
+		if (p.Next(asked)) {
+			p.Write(answer);
+		}
+	});
+	std::vector<std::string> seen;
+	auto r = Get(s);
+	r.on_head = [&](const Response &head) {
+		seen.push_back(std::to_string(head.status) + " " + head.Header("content-range"));
+		return true;
+	};
+	r.sink = [&](const char *data, size_t n) {
+		seen.push_back(std::string(data, n));
+		return true;
+	};
+	SECTION("a range") {
+		answer = "HTTP/1.1 206 Text\r\nContent-Range: bytes 3-5/6\r\nContent-Length: 3\r\n\r\ndef";
+		auto a = Once(Config(), r);
+		CHECK(a.Answered());
+		CHECK(a.response.status == 206);
+		CHECK(seen == std::vector<std::string> {"206 bytes 3-5/6", "def"});
+	}
+	SECTION("an empty body") {
+		answer = "HTTP/1.1 200 Text\r\nContent-Length: 0\r\n\r\n";
+		auto a = Once(Config(), r);
+		CHECK(a.Answered());
+		CHECK(seen == std::vector<std::string> {"200 "});
+		CHECK(!a.sink_touched);
+	}
+	SECTION("no body at all") {
+		answer = "HTTP/1.1 204 Text\r\n\r\n";
+		CHECK(Once(Config(), r).Answered());
+		CHECK(seen == std::vector<std::string> {"204 "});
+	}
+	SECTION("an answer in between is not one") {
+		answer = "HTTP/1.1 103 Text\r\nLink: </x>\r\n\r\nHTTP/1.1 200 Text\r\nContent-Length: 2\r\n\r\nab";
+		CHECK(Once(Config(), r).Answered());
+		CHECK(seen == std::vector<std::string> {"200 ", "ab"});
+	}
+	SECTION("an error is not for the sink") {
+		answer = "HTTP/1.1 416 Text\r\nContent-Length: 2\r\n\r\nno";
+		auto a = Once(Config(), r);
+		CHECK(a.response.body == "no");
+		CHECK(seen.empty());
+	}
+	SECTION("larger than allowed") {
+		answer = "HTTP/1.1 200 Text\r\nContent-Length: 3\r\n\r\nabc";
+		r.max_body_bytes = 2;
+		CHECK(Once(Config(), r).failure == Failure::TOO_LARGE);
+		CHECK(seen.empty());
+	}
+	SECTION("not what the caller wants") {
+		answer = "HTTP/1.1 206 Text\r\nContent-Range: bytes 0-2/6\r\nContent-Length: 3\r\n\r\nabc";
+		r.on_head = [](const Response &) { return false; };
+		auto a = Once(Config(), r);
+		CHECK(a.failure == Failure::SINK);
+		CHECK(a.response.status == 206);
+		CHECK(a.sent == Sent::YES);
+		CHECK(!a.sink_touched);
+		CHECK(!a.reusable);
+		CHECK(seen.empty());
+	}
+	SECTION("the caller throws") {
+		answer = "HTTP/1.1 200 Text\r\nContent-Length: 3\r\n\r\nabc";
+		r.on_head = [](const Response &) -> bool { throw std::runtime_error("disk full"); };
+		CHECK_THROWS_WITH(Once(Config(), r), "disk full");
+		CHECK(seen.empty());
+	}
+}
+
 TEST_CASE("a sink may give up or throw", "[http][transport]") {
 	Site s(Options(), [&](Peer &p) {
 		Asked asked;

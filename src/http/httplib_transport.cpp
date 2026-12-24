@@ -567,7 +567,7 @@ struct Work {
 	const Request *request; // the caller's
 	lib::Request message;
 	bool in_between = false; // httplib takes what follows an answer in between for the body of that one
-	bool has_sink = false, has_source = false, decode = false;
+	bool has_sink = false, has_head = false, has_source = false, decode = false;
 	size_t max_body_bytes = 0;
 	uint64_t to_send = 0;
 
@@ -689,6 +689,9 @@ struct Work {
 		} while (InBetween(r.status));
 		if (r.status == 204) {
 			TakeStatus(r, false);
+			if (!Announce()) {
+				return false;
+			}
 		} else {
 			int unused = 0;
 			if (!Begin(r) || (r.status != 304 && !lib::detail::read_content(
@@ -751,7 +754,20 @@ struct Work {
 				body.reserve(room);
 			}
 		}
-		return true;
+		return Announce();
+	}
+	//! Tells the caller of a sink what is coming.
+	bool Announce() {
+		Response head;
+		{
+			std::lock_guard<std::mutex> guard(flight->lock);
+			head = flight->response;
+		}
+		if (!has_head || head.status < 200 || head.status > 299) {
+			return true;
+		}
+		bool wanted = false;
+		return flight->Borrow([&] { wanted = request->on_head(head); }) && wanted ? true : Give(Failure::SINK, "the receiver of the answer gave up");
 	}
 	bool TooLarge() {
 		return Give(Failure::TOO_LARGE, "the answer is larger than " + std::to_string(max_body_bytes) + " bytes");
@@ -869,12 +885,12 @@ struct Work {
 			answered = flight->answered;
 		}
 		if (ok && out && reason == Failure::NONE && !InBetween(answer.status)) {
+			if (!answered) { // nothing but a status, as for HEAD
+				TakeStatus(answer, false);
+			}
 			if (gunzip && !gunzip->Complete()) {
 				Give(Failure::RECEIVE, "the answer of " + origin.host + " ends in the middle");
-			} else {
-				if (!answered) { // nothing but a status, as for HEAD
-					TakeStatus(answer, false);
-				}
+			} else if (answered || Announce()) {
 				flight->reusable = http.is_socket_open() && !client->Unasked() && Lower(answer.get_header_value("Connection")).find("close") == std::string::npos;
 				std::lock_guard<std::mutex> guard(flight->lock);
 				flight->response.body = std::move(body);
@@ -1009,6 +1025,7 @@ private:
 		work->addresses = addresses;
 		work->request = &request;
 		work->has_sink = static_cast<bool>(request.sink);
+		work->has_head = request.sink && request.on_head;
 		work->has_source = static_cast<bool>(request.body_source);
 		work->to_send = work->has_source ? request.body_source_bytes : request.body.size();
 		work->max_body_bytes = request.max_body_bytes;

@@ -129,7 +129,8 @@ sessions. Signed URLs are sent byte for byte.
 
 - Every request has a maximum body size, checked while receiving and again after decompression (a small gzip body can expand
   a thousandfold).
-- Bodies can go to a sink or come from a source, so files are not held in memory.
+- Bodies can go to a sink or come from a source, so files are not held in memory. `on_head` tells a sink first what is coming: a download
+  that goes on where it stopped has to know whether it gets the rest (206) or the whole file (200).
 - Header names, values and targets with CR, LF, NUL or other control characters are refused before anything is sent.
 - TLS 1.2 or newer, verification on. Turning it off needs an explicitly named setting of the product.
 
