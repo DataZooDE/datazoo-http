@@ -29,6 +29,13 @@ get_directory_property(DATAZOO_OAUTH2_HAS_PARENT PARENT_DIRECTORY)
 
 find_package(OpenSSL REQUIRED)
 
+# The DuckDB that is being built. In an extension it is the top-level project; a program that hosts DuckDB adds it as a subdirectory.
+if(DuckDB_SOURCE_DIR)
+    set(DATAZOO_DUCKDB_DIR "${DuckDB_SOURCE_DIR}")
+else()
+    set(DATAZOO_DUCKDB_DIR "${CMAKE_SOURCE_DIR}")
+endif()
+
 add_library(datazoo_oauth2_include INTERFACE)
 target_include_directories(datazoo_oauth2_include INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/include>
@@ -114,7 +121,7 @@ if(DATAZOO_OAUTH2_HAS_PARENT)
 
     # A target of its own: datazoo_oauth2 does not need scans. The DuckDB line is read from the source tree that is being built,
     # not with __has_include, which would also find the headers of a DuckDB installed on the machine.
-    if(EXISTS "${CMAKE_SOURCE_DIR}/src/include/duckdb/common/serializer/async_task_queue.hpp")
+    if(EXISTS "${DATAZOO_DUCKDB_DIR}/src/include/duckdb/common/serializer/async_task_queue.hpp")
         set(DATAZOO_HTTP_DUCKDB_2 1)
     else()
         set(DATAZOO_HTTP_DUCKDB_2 0)
@@ -180,12 +187,12 @@ if(DATAZOO_HTTP_TRANSPORT)
     find_package(Threads REQUIRED)
 
     set(DATAZOO_HTTPLIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/httplib")
-    set(DATAZOO_DUCKDB_HTTPLIB "${CMAKE_SOURCE_DIR}/third_party/httplib/httplib.hpp") # DuckDB is the top-level project
+    set(DATAZOO_DUCKDB_HTTPLIB "${DATAZOO_DUCKDB_DIR}/third_party/httplib/httplib.hpp")
     if(DATAZOO_OAUTH2_HAS_PARENT AND EXISTS "${DATAZOO_DUCKDB_HTTPLIB}")
         file(STRINGS "${DATAZOO_DUCKDB_HTTPLIB}" DATAZOO_HTTPLIB_VERSION REGEX "define CPPHTTPLIB_VERSION \"" LIMIT_COUNT 1)
         string(REGEX REPLACE ".*\"([0-9.]+)\".*" "\\1" DATAZOO_HTTPLIB_VERSION "${DATAZOO_HTTPLIB_VERSION}")
         if(NOT DATAZOO_HTTPLIB_VERSION VERSION_LESS 0.53.1)
-            set(DATAZOO_HTTPLIB_DIR "${CMAKE_SOURCE_DIR}/third_party/httplib")
+            set(DATAZOO_HTTPLIB_DIR "${DATAZOO_DUCKDB_DIR}/third_party/httplib")
         endif()
     endif()
     message(STATUS "datazoo_http_transport: httplib from ${DATAZOO_HTTPLIB_DIR}")
