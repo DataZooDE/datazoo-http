@@ -59,6 +59,9 @@ struct Policy {
 	std::function<Judgement(const Attempt &answered)> judge;
 	//! Asked before a repeat: true hands the attempt to the caller instead (a page that is too heavy will not get lighter).
 	std::function<bool(const Attempt &attempt, int number)> give_up;
+	//! Asked about an answer 401 before the login is asked for a better one: false keeps the answer, as when the token is good but
+	//! lacks a right. Empty: always asked. It does not let a request be sent again that must not be.
+	std::function<bool(const Attempt &answered)> renew;
 	//! Told about every attempt, for a log. On the thread that sent it; must not throw.
 	std::function<void(const Request &request, const Attempt &attempt)> observe;
 

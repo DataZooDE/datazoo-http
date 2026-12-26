@@ -658,6 +658,44 @@ TEST_CASE("a refused token is replaced for a write that may be repeated, or if 4
 	CHECK(hopeless.site.sent.size() == 1); // without a better login a repeat changes nothing
 }
 
+TEST_CASE("the caller says which 401 a better login could mend", "[http][exchange][login]") {
+	Login login;
+	World scope({Answer(401), Answer(200)});
+	scope.login = &login;
+	int asked = 0;
+	scope.policy.renew = [&](const Attempt &answered) {
+		asked++;
+		CHECK(answered.response.status == 401);
+		return false;
+	};
+	auto outcome = scope.Run(With(Repeat::IDEMPOTENT));
+	CHECK(outcome.attempt.response.status == 401);
+	CHECK(outcome.attempts == 1);
+	CHECK(asked == 1);
+	CHECK(scope.site.sent.size() == 1);
+	CHECK(login.rejected.empty()); // the login keeps its token
+
+	Login expired;
+	World token({Answer(401), Answer(200)});
+	token.login = &expired;
+	token.policy.renew = [](const Attempt &) { return true; };
+	CHECK(token.Run(With(Repeat::IDEMPOTENT)).attempt.response.status == 200);
+	CHECK(expired.rejected == std::vector<std::string> {"old"});
+
+	Login other;
+	World broken({Answer(503), Answer(200)});
+	broken.login = &other;
+	broken.policy.renew = [](const Attempt &) -> bool { throw std::logic_error("asked about something else than a 401"); };
+	CHECK(broken.Run(With(Repeat::IDEMPOTENT)).attempt.response.status == 200);
+
+	Login write_login;
+	World write({Answer(401), Answer(200)}); // what may not be sent twice is not asked about
+	write.login = &write_login;
+	write.policy.renew = [](const Attempt &) { return true; };
+	CHECK(write.Run(With(Repeat::NOT_PROCESSED_ONLY)).attempt.response.status == 401);
+	CHECK(write.site.sent.size() == 1);
+}
+
 TEST_CASE("Retry-After may be a lower limit only", "[http][exchange]") {
 	World eager({Answer(503, {{"retry-after", "0"}})});
 	eager.policy.max_retries = 4;

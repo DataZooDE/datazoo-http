@@ -328,7 +328,8 @@ Exchange::Step Exchange::Advance() {
 	lease = ConnectionPool::Lease();
 
 	const bool may_renew = repeatable || (request.repeat != Repeat::NEVER && judged.verdict == Verdict::REFUSED);
-	if (login && may_renew && !renewed && a.Answered() && a.response.status == 401 && !a.sink_touched) {
+	if (login && may_renew && !renewed && a.Answered() && a.response.status == 401 && !a.sink_touched &&
+	    (!policy.renew || policy.renew(a))) {
 		renewed = true;
 		auto better = Login(authorization);
 		if (better != authorization) {
